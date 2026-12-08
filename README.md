@@ -43,12 +43,37 @@ cd dsh-local-models
 ```bash
 ./install.sh --dry-run                 # 只打印将要做什么
 ./install.sh --backend cpu             # 没有可用加速器时
-./install.sh --model qwen3-1.7b        # 顺带下载并登记一个小模型
+./install.sh --model qwen3-1.7b        # 顺带下载并登记一个模型（见下表）
+./install.sh --model-repo OWNER/REPO --model-file FILE[,FILE2]   # 表里没有的模型
+./install.sh --model-url URL           # 直接给 GGUF 地址
 ./install.sh --server-exe /path/to/llama-server   # 复用现成二进制，不下载
 ./install.sh --uninstall [--purge]     # 撤销（--purge 连模型与二进制一起删）
 ```
 
 装完重启 DSH：加载器只在启动时读 profile。
+
+### 下载模型（国内镜像优先）
+
+`--model` 从内置表里挑，`./install.sh --list-models` 看全部（23 个，均为 Q4_K_M）：
+
+```
+qwen3-0.6b   0.4G   最快，适合验证链路
+qwen3-4b     2.3G   推荐起步
+qwen3-8b     4.7G   8GB 内存可跑
+qwen3-14b    8.4G   需 16GB 内存
+qwen3-30b-a3b 17.3G MoE 激活 3B
+qwen2.5-coder-7b 4.4G 写代码
+deepseek-r1-qwen-7b 4.4G 带推理
+… 另有 qwen3-32b / qwen2.5-0.5b~7b / coder-14b / llama-3.2 / gemma-2~3 / phi-4-mini / mistral-7b
+```
+
+下载默认走国内镜像，`--mirror` 可选 `auto`（默认）、`hf-mirror`、`modelscope`、`huggingface`。`auto` 的尝试顺序是 `$HF_ENDPOINT` → `hf-mirror.com` → `modelscope.cn` → `huggingface.co`，前一个源失败自动换下一个。
+
+- 断点续传：先写 `<文件名>.part`，下载完校验字节数再改名，中断后重跑会接着下（实测 41MB 残片续传到 491400032 字节成功）。
+- 多片模型：`--model-file a-00001-of-00002.gguf,b-00002-of-00002.gguf`，只登记第一片。
+- 表内模型带期望字节数，大小不符不会把半截文件登记成模型。
+
+实测（本机千兆宽带，AMD 780M）：hf-mirror 396MB 约 18s（≈22MB/s），ModelScope 1.1GB 约 95s（≈12MB/s）。
 
 ### 手动安装
 

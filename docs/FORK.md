@@ -113,3 +113,12 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 模型登记      --model-url file:///…/dummy.gguf → models.json 权限 0600，path 无日志污染
 卸载          --uninstall --purge 后 store 目录消失、dependencies 与 bundles 恢复原样
 ```
+### 模型下载：国内镜像与任意仓库
+
+- 内置表 23 条（`./install.sh --list-models`），每行 `alias|repo|file|字节数|说明`，全部 Q4_K_M；字节数用于下载完成后 `wc -c` 校验，避免半截文件被登记成模型。
+- `--mirror auto`（默认）的尝试顺序：`$HF_ENDPOINT` → `hf-mirror.com` → `modelscope.cn` → `huggingface.co`，前一个失败自动换下一个，`awk '!seen[$0]++'` 去重。也可显式 `--mirror hf-mirror|modelscope|huggingface`。
+- ModelScope 的地址形态是 `/models/<repo>/resolve/master/<file>`，HF 是 `/resolve/main/<file>`，两者分开生成，不能简单换域名。
+- 断点续传：先写 `<file>.part`，`curl -fL --http1.1 --retry 5 --retry-delay 3 --retry-all-errors -C -`，校验通过才 `mv` 成正式文件；换源时复用同一份 `.part`。强制 http1.1 是因为部分 CDN 会对 HTTP/2 发 RST（35B 下载实测 `curl: (92) HTTP/2 stream 1 reset by server`）。
+- 非 tty 时进度条换成 `-sS`，否则日志里会塞进几百行井号。
+- 多片模型用逗号分隔（`--model-file a-00001-of-00002.gguf,b-00002-of-00002.gguf`），只登记第一片，其余分片由 llama.cpp 自己找。
+- 实测（千兆宽带）：hf-mirror 396 MB / 18 s（≈22 MB/s），ModelScope 1.1 GB / 95 s（≈12 MB/s）；41 MB 残片续传至 491400032 字节校验通过。

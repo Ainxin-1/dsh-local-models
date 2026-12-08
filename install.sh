@@ -28,6 +28,10 @@ DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
 BACKEND=""
 MODEL=""
 MODEL_URL=""
+MODEL_REPO=""
+MODEL_FILE=""
+MIRROR="auto"
+LIST_MODELS=0
 BUILD="$DEFAULT_BUILD"
 PROFILE_DIR=""
 SERVER_EXE=""
@@ -87,8 +91,13 @@ dsh-local-models 一键安装脚本（Linux / macOS / Windows Git Bash）
 选项：
   --backend cpu|vulkan|rocm|cuda|metal   llama.cpp 构建口味，默认自动探测
   --build b13070                        固定构建号，默认 b13070
-  --model NAME                          内置表：qwen3-1.7b / qwen3-4b / qwen2.5-1.5b
+  --model NAME                          按内置表下载（--list-models 查看全部）
+  --model-repo OWNER/REPO               任意 HF 仓库，配合 --model-file
+  --model-file FILE[,FILE2]             仓库内文件名，多片模型用逗号分隔
   --model-url URL                       直接指定 GGUF 下载地址
+  --mirror auto|hf-mirror|modelscope|huggingface
+                                        模型下载源，默认 auto（国内镜像优先）
+  --list-models                         列出内置模型表后退出
   --server-exe PATH                     复用现成的 llama-server，不下载
   --profile DIR                         指定 DSH profile（默认自动找 web/default）
   --dsh-home DIR                        指定 DSH_HOME（默认 $HOME/.dsh）
@@ -109,6 +118,10 @@ while [ $# -gt 0 ]; do
     --backend)   BACKEND="${2:-}"; shift 2 ;;
     --model)     MODEL="${2:-}"; shift 2 ;;
     --model-url) MODEL_URL="${2:-}"; shift 2 ;;
+    --model-repo) MODEL_REPO="${2:-}"; shift 2 ;;
+    --model-file) MODEL_FILE="${2:-}"; shift 2 ;;
+    --mirror)    MIRROR="${2:-}"; shift 2 ;;
+    --list-models) LIST_MODELS=1; shift ;;
     --build)     BUILD="${2:-}"; shift 2 ;;
     --profile)   PROFILE_DIR="${2:-}"; shift 2 ;;
     --server-exe) SERVER_EXE="${2:-}"; shift 2 ;;
@@ -421,28 +434,125 @@ install_server() {
 
 # ---- 模型 ------------------------------------------------------------
 
-model_url_for() {
-  case "$1" in
-    qwen3-1.7b) printf "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf" ;;
-    qwen3-4b)   printf "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf" ;;
-    qwen2.5-1.5b) printf "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf" ;;
-    *) return 1 ;;
-  esac
+# 内置模型表：alias|repo|file|字节数|说明
+# 全部用 Q4_K_M（体积/质量平衡点），字节数用于下载后校验，避免半截文件被当成模型。
+model_table() {
+  cat <<"MODELS"
+qwen3-0.6b|unsloth/Qwen3-0.6B-GGUF|Qwen3-0.6B-Q4_K_M.gguf|396705472|0.4GB，最快，适合验证链路
+qwen3-1.7b|unsloth/Qwen3-1.7B-GGUF|Qwen3-1.7B-Q4_K_M.gguf|1107409472|1.1GB，通用小模型
+qwen3-4b|unsloth/Qwen3-4B-GGUF|Qwen3-4B-Q4_K_M.gguf|2497281312|2.5GB，推荐起步
+qwen3-8b|unsloth/Qwen3-8B-GGUF|Qwen3-8B-Q4_K_M.gguf|5027784512|5.0GB，8GB 内存可跑
+qwen3-14b|unsloth/Qwen3-14B-GGUF|Qwen3-14B-Q4_K_M.gguf|9001753984|9.0GB，需 16GB 内存
+qwen3-32b|unsloth/Qwen3-32B-GGUF|Qwen3-32B-Q4_K_M.gguf|19762150048|19.8GB，需 32GB 内存
+qwen3-30b-a3b|unsloth/Qwen3-30B-A3B-GGUF|Qwen3-30B-A3B-Q4_K_M.gguf|18556686912|18.6GB，MoE 激活 3B
+qwen2.5-0.5b|Qwen/Qwen2.5-0.5B-Instruct-GGUF|qwen2.5-0.5b-instruct-q4_k_m.gguf|491400032|0.5GB
+qwen2.5-1.5b|Qwen/Qwen2.5-1.5B-Instruct-GGUF|qwen2.5-1.5b-instruct-q4_k_m.gguf|1117320736|1.1GB
+qwen2.5-3b|Qwen/Qwen2.5-3B-Instruct-GGUF|qwen2.5-3b-instruct-q4_k_m.gguf|2104932768|2.1GB
+qwen2.5-7b|bartowski/Qwen2.5-7B-Instruct-GGUF|Qwen2.5-7B-Instruct-Q4_K_M.gguf|4683074240|4.7GB
+qwen2.5-coder-1.5b|bartowski/Qwen2.5-Coder-1.5B-Instruct-GGUF|Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf|986048800|1.0GB，写代码
+qwen2.5-coder-7b|Qwen/Qwen2.5-Coder-7B-Instruct-GGUF|qwen2.5-coder-7b-instruct-q4_k_m.gguf|4683073536|4.7GB，写代码
+qwen2.5-coder-14b|bartowski/Qwen2.5-Coder-14B-Instruct-GGUF|Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf|8988111072|9.0GB，写代码
+deepseek-r1-qwen-1.5b|bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF|DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf|1117320800|1.1GB，带推理
+deepseek-r1-qwen-7b|bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF|DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf|4683073504|4.7GB，带推理
+deepseek-r1-0528-qwen3-8b|unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF|DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf|5027785216|5.0GB，带推理
+llama-3.2-1b|bartowski/Llama-3.2-1B-Instruct-GGUF|Llama-3.2-1B-Instruct-Q4_K_M.gguf|807694464|0.8GB
+llama-3.2-3b|bartowski/Llama-3.2-3B-Instruct-GGUF|Llama-3.2-3B-Instruct-Q4_K_M.gguf|2019377696|2.0GB
+gemma-2-2b|bartowski/gemma-2-2b-it-GGUF|gemma-2-2b-it-Q4_K_M.gguf|1708582752|1.7GB
+gemma-3-4b|unsloth/gemma-3-4b-it-GGUF|gemma-3-4b-it-Q4_K_M.gguf|2489894016|2.5GB，多模态
+phi-4-mini|bartowski/microsoft_Phi-4-mini-instruct-GGUF|microsoft_Phi-4-mini-instruct-Q4_K_M.gguf|2491874688|2.5GB
+mistral-7b-v0.3|bartowski/Mistral-7B-Instruct-v0.3-GGUF|Mistral-7B-Instruct-v0.3-Q4_K_M.gguf|4372812000|4.4GB
+MODELS
 }
 
+list_models() {
+  printf "%-22s %-9s %s\n" "别名" "体积" "说明"
+  model_table | while IFS='|' read -r alias _repo _file bytes note; do
+    gb=$(awk -v b="$bytes" 'BEGIN{printf "%.1fG", b/1024/1024/1024}')
+    printf "%-22s %-9s %s\n" "$alias" "$gb" "$note"
+  done
+  printf "\n任意模型：--model-repo OWNER/REPO --model-file FILE[,FILE2]\n"
+  printf "直接地址：--model-url URL\n"
+}
+
+# alias -> "repo|file|bytes"
+model_entry() {
+  model_table | awk -F'|' -v a="$1" '$1 == a { print $2 "|" $3 "|" $4; found=1 } END { exit(found ? 0 : 1) }'
+}
+
+# 按 --mirror 生成候选地址；auto 依次尝试 HF_ENDPOINT → hf-mirror → ModelScope → huggingface。
+model_url_candidates() {
+  local repo="$1" file="$2"
+  {
+    case "$MIRROR" in
+      huggingface) printf '%s\n' "https://huggingface.co/$repo/resolve/main/$file" ;;
+      hf-mirror)   printf '%s\n' "https://hf-mirror.com/$repo/resolve/main/$file" ;;
+      modelscope)  printf '%s\n' "https://modelscope.cn/models/$repo/resolve/master/$file" ;;
+      auto)
+        if [ -n "${HF_ENDPOINT:-}" ]; then printf '%s\n' "${HF_ENDPOINT%/}/$repo/resolve/main/$file"; fi
+        printf '%s\n' "https://hf-mirror.com/$repo/resolve/main/$file"
+        printf '%s\n' "https://modelscope.cn/models/$repo/resolve/master/$file"
+        printf '%s\n' "https://huggingface.co/$repo/resolve/main/$file"
+        ;;
+      *) die "未知镜像：$MIRROR（可用 auto/hf-mirror/modelscope/huggingface）" 1 ;;
+    esac
+  } | awk '!seen[$0]++'
+}
+
+# 断点续传：先写 .part，校验通过才改名，镜像之间共享已下载的部分。
+download_file() {
+  local url="$1" out="$2" expected="${3:-0}"
+  local part="$out.part"
+  mkdir -p -- "$(dirname -- "$out")"
+  # 只在交互式终端画进度条，否则日志里会塞满上千行井号。
+  local quiet="-sS"
+  if [ -t 2 ]; then quiet=""; fi
+  if have curl; then
+    run curl -fL --http1.1 --retry 5 --retry-delay 3 --retry-all-errors \
+      -C - $quiet --progress-bar -o "$part" "$url" || return 1
+  else
+    run wget -c $quiet -O "$part" "$url" || return 1
+  fi
+  if [ "$DRY_RUN" = 1 ]; then return 0; fi
+  if [ "$expected" -gt 0 ]; then
+    local got
+    got=$(wc -c < "$part" | tr -d " ")
+    if [ "$got" -ne "$expected" ]; then
+      warn "文件大小不符：期望 $expected，实际 $got，保留 $part 以便续传"
+      return 1
+    fi
+  fi
+  mv -f -- "$part" "$out"
+}
+
+# download_model REPO FILE [BYTES] → 打印本地路径
 download_model() {
-  local url="$1"
+  local repo="$1" file="$2" expected="${3:-0}"
   local dir="$STORE_DIR/models"
-  local name
-  name=$(basename -- "${url%%\?*}")
+  local dest="$dir/$file"
   mkdir -p -- "$dir"
-  if [ -f "$dir/$name" ] && [ "$FORCE" = 0 ]; then
-    ok "模型已存在：$dir/$name" >&2
-    printf "%s" "$dir/$name"
+  if [ -f "$dest" ] && [ "$FORCE" = 0 ]; then
+    ok "模型已存在：$dest" >&2
+    printf "%s" "$dest"
     return 0
   fi
-  download_asset "$url" "$dir/$name"
-  printf "%s" "$dir/$name"
+  local url
+  while IFS= read -r url; do
+    say "下载 $file" >&2
+    say "  源：$url" >&2
+    if download_file "$url" "$dest" "$expected"; then
+      if [ "$DRY_RUN" = 1 ]; then
+        say "  [dry-run] 将保存到：$dest" >&2
+      else
+        ok "已下载：$dest" >&2
+      fi
+      printf "%s" "$dest"
+      return 0
+    fi
+    warn "该源失败，换下一个"
+  done <<EOF
+$(model_url_candidates "$repo" "$file")
+EOF
+  return 1
 }
 
 # 只写清单，不在这里算参数：插件启动时会解析 GGUF 并把 launch 补齐。
@@ -479,6 +589,60 @@ fs.mkdirSync(path.dirname(file), { recursive: true })
 fs.writeFileSync(file, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 })
 process.stdout.write("registered " + path.basename(modelPath) + " on port " + port + "\n")
 NODE
+}
+
+# 模型来源优先级：--model-url > --model-repo + --model-file > --model（内置表）
+section_model_url() {
+  local url="$1" name path
+  name=$(basename -- "${url%%\?*}")
+  path="$STORE_DIR/models/$name"
+  if [ -f "$path" ] && [ "$FORCE" = 0 ]; then
+    ok "模型已存在：$path"
+  else
+    download_file "$url" "$path" 0 || die "下载失败：$url" 3
+  fi
+  if [ "$DRY_RUN" = 1 ]; then return 0; fi
+  register_model "$path"
+}
+
+# 多片模型用逗号分隔；只登记第一片，llama.cpp 会自己找其余分片。
+download_and_register() {
+  local repo="$1" files="$2" expected="$3"
+  local -a parts
+  IFS="," read -r -a parts <<< "$files"
+  local first="" part path
+  for part in "${parts[@]}"; do
+    [ -n "$part" ] || continue
+    path=$(download_model "$repo" "$part" "$expected") || die "下载失败：$repo/$part" 3
+    [ -n "$first" ] || first="$path"
+  done
+  [ -n "$first" ] || die "没有可下载的文件名" 1
+  if [ "$DRY_RUN" = 1 ]; then return 0; fi
+  register_model "$first"
+}
+
+install_models() {
+  if [ -z "$MODEL" ] && [ -z "$MODEL_URL" ] && [ -z "$MODEL_REPO" ] && [ -z "$MODEL_FILE" ]; then
+    return 0
+  fi
+  local repo="" files="" expected=0 entry
+  if [ -n "$MODEL_URL" ]; then
+    section_model_url "$MODEL_URL"
+    return 0
+  fi
+  if [ -n "$MODEL_REPO" ] || [ -n "$MODEL_FILE" ]; then
+    if [ -z "$MODEL_REPO" ] || [ -z "$MODEL_FILE" ]; then
+      die "--model-repo 与 --model-file 必须一起给出" 1
+    fi
+    repo="$MODEL_REPO"
+    files="$MODEL_FILE"
+  else
+    entry=$(model_entry "$MODEL") || die "内置模型表里没有 $MODEL；用 --list-models 看全部别名，或用 --model-repo/--model-url 指定任意模型" 1
+    repo=$(printf "%s" "$entry" | cut -d'|' -f1)
+    files=$(printf "%s" "$entry" | cut -d'|' -f2)
+    expected=$(printf "%s" "$entry" | cut -d'|' -f3)
+  fi
+  download_and_register "$repo" "$files" "$expected"
 }
 
 # ---- 主流程 ----------------------------------------------------------
@@ -547,17 +711,7 @@ run_install() {
   fi
 
   # 5) 可选模型
-  if [ -n "$MODEL" ] || [ -n "$MODEL_URL" ]; then
-    local url="${MODEL_URL:-}"
-    if [ -z "$url" ]; then
-      url=$(model_url_for "$MODEL") || die "内置模型表里没有 $MODEL（可用 --model-url 指定）" 1
-    fi
-    local path
-    path=$(download_model "$url")
-    if [ "$DRY_RUN" = 0 ]; then
-      register_model "$path"
-    fi
-  fi
+  install_models
 
   verify "$server"
   printf "\n%s完成%s\n" "$C_OK" "$C_OFF"
@@ -595,6 +749,16 @@ run_uninstall() {
   fi
   ok "已移除；重启 DSH 生效"
 }
+
+case "$MIRROR" in
+  auto|hf-mirror|modelscope|huggingface) ;;
+  *) die "未知镜像：$MIRROR（可用 auto/hf-mirror/modelscope/huggingface）" 1 ;;
+esac
+
+if [ "$LIST_MODELS" = 1 ]; then
+  list_models
+  exit 0
+fi
 
 if [ "$UNINSTALL" = 1 ]; then
   run_uninstall
