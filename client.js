@@ -399,8 +399,11 @@ window.__ModuleLoader__.load({
         h(Field, {
           label: '模型 + KV',
           value: plan.estimatedVramBytes === null ? null : gb(plan.estimatedVramBytes),
+          // The source is printed because the budget is no longer always a
+          // dedicated card: an AMD APU reports shared memory, and a CPU-only
+          // machine reports system RAM. Same number, very different meaning.
           hint: hardware?.vramMiB
-            ? `（显卡 ${(hardware.vramMiB / 1024).toFixed(0)} GB，另留 ${hardware.reserveMiB} MiB 给系统与计算缓冲区）`
+            ? `（${hardware.name ? `${hardware.name} · ` : ''}可用预算 ${(hardware.vramMiB / 1024).toFixed(1)} GB，来源 ${hardware.source}${hardware.backend ? ` / ${hardware.backend}` : ''}，另留 ${hardware.reserveMiB} MiB 给系统与计算缓冲区）`
             : null,
         }),
 
@@ -660,12 +663,12 @@ window.__ModuleLoader__.load({
           }, notice.text)
         : null
 
-      // A missing server path is a configuration problem, not a user error.
+      // A missing server path is a configuration problem, not a user error —
+      // and it is now something the Host has already searched for, so the
+      // message names every place it looked instead of blaming the setting.
       const serverWarning = status && !status.serverExeFound
         ? h('div', { style: { ...css.mono, marginBottom: '10px' } },
-            status.serverExe
-              ? `找不到 llama-server：${status.serverExe}（请在插件配置里改 serverExe）`
-              : '尚未配置 llama-server 路径（插件配置里的 serverExe），暂时无法启动模型。')
+            '找不到 llama-server。已查找：插件配置 serverExe、环境变量 LLAMA_SERVER、<模型目录>/bin/llama-server、PATH。')
         : null
 
       const browser = picking
@@ -723,6 +726,17 @@ window.__ModuleLoader__.load({
                 live
                   ? h('div', { style: { ...css.mono, marginTop: '4px' } },
                       `运行中 · ${live.endpoint}  (pid ${live.pid})`)
+                  : null,
+                // Why start would refuse, in the Host's own words. Without it
+                // the button was simply disabled and the reason lived in a log.
+                !live && status?.launchFailures?.[m.id]
+                  ? h('div', {
+                      style: {
+                        ...css.mono,
+                        marginTop: '4px',
+                        color: 'var(--dsw-alias-label-error, #dc2626)',
+                      },
+                    }, `无法自动生成启动参数：${status.launchFailures[m.id]}`)
                   : null,
               ),
               h('div', { style: { display: 'flex', gap: '8px', flex: 'none' } },

@@ -1,16 +1,20 @@
 /**
  * dsh-local-models — Host half.
  *
- * Skeleton stage: model list, file browsing, and the process-control surface
- * exist; GGUF parsing and the recommendation engine return placeholders.
- * See docs/DETAIL.md for what is and is not implemented.
+ * Fork of Ainxin-1/dsh-local-models (MIT). Every surface described in
+ * docs/DETAIL.md is implemented: GGUF metadata, the budget engine, llama-server
+ * process control, automatic provider registration and the web panel.
+ *
+ * Local additions (see docs/FORK.md): vendor-agnostic budget detection (NVIDIA,
+ * AMD discrete and AMD integrated parts), a configurable backend / device /
+ * extra argv, binary auto-discovery, and a CPU-only fallback.
  */
 
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { readdir, stat } from 'node:fs/promises'
-import { homedir, networkInterfaces } from 'node:os'
-import { randomBytes } from 'node:crypto'
-import { basename, dirname, extname, join } from 'node:path'
+import { readFile, readdir, stat } from 'node:fs/promises'
+import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { basename, delimiter, dirname, extname, join } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { connect } from 'node:net'
 import { get as httpGet } from 'node:http'
@@ -25,9 +29,24 @@ export const inject = ['webServer']
 const DEFAULTS = {
   modelsDir: 'local-models',
   portStart: 8200,
-  // Path to llama-server. Empty means "not configured yet"; start reports it
-  // rather than guessing a location.
+  // Path to llama-server. Empty means "search for it": the plugin then looks at
+  // $LLAMA_SERVER, <modelsDir>/bin/llama-server and every PATH entry, so a
+  // system-wide install needs no configuration at all.
   serverExe: '',
+  // Backend hint. `auto` lets llama-server pick whatever the binary was built
+  // with; `cpu` forces zero offloaded layers, which is the only way to run on a
+  // machine with no supported accelerator.
+  backend: 'auto',
+  // Passed through as `--device` when set (e.g. 'Vulkan0' or 'Vulkan0,Vulkan1').
+  device: '',
+  // Overrides the computed layer count. null keeps the recommendation.
+  gpuLayers: null,
+  // Manual budget in MiB, for cards or drivers the probes cannot read. 0 keeps
+  // whatever was detected.
+  vramOverrideMiB: 0,
+  // Extra argv tokens, one per entry (no shell splitting). Useful for a backend
+  // flag this plugin does not model, e.g. '-fa' or '--no-mmap'.
+  extraArgs: [],
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -52,8 +71,8 @@ function readJson(path, fallback) {
 }
 
 /** Write JSON with a trailing newline so diffs stay readable. */
-function writeJson(path, value) {
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+function writeJson(path, value, mode = 0o644) {
+  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode })
 }
 
 /** Read a request body as UTF-8 text, bounded. */
@@ -137,6 +156,9 @@ function allowOwnerRequest(req) {
  */
 const RESERVE_MIB = 700
 
+/** KV cache element types llama-server accepts. */
+const KV_TYPES = ['f16', 'q8_0', 'q4_0']
+
 /** Every drive letter that exists, for the browser's root listing. */
 async function listDrives() {
   const letters = 'CDEFGHIJKLMNOPQRSTUVWXYZAB'.split('')
@@ -213,23 +235,173 @@ async function waitReady(port, timeoutMs) {
 /**
  * Read the GPU's total memory in MiB.
  *
- * Only NVIDIA is probed: this machine's toolchain is CUDA, and pretending to
- * know an AMD or Apple budget would produce a confidently wrong recommendation.
- * A missing value means the caller must ask rather than guess.
+ * Three sources are probed, most trustworthy first:
+ *   1. nvidia-smi — a dedicated pool, total plus free;
+ *   2. amd-smi / rocm-smi — a discrete card reports VRAM, an integrated part
+ *      reports a small carve-out plus a large GTT window backed by system RAM,
+ *      so its budget is `carve-out + GTT` capped by what the kernel can still
+ *      hand out;
+ *   3. the kernel itself — no accelerator, which is still a usable budget for
+ *      CPU inference.
+ *
+ * The figure is a budget (bytes the model may occupy), not the size of the
+ * card, and `source` travels with it so the panel can say where the number came
+ * from instead of presenting a guess as a measurement.
  */
-async function detectVramMiB() {
+async function runQuiet(cmd, args, timeoutMs = 8000) {
   try {
-    const { stdout } = await execFileAsync(
-      'nvidia-smi',
-      ['--query-gpu=memory.total', '--format=csv,noheader,nounits'],
-      { timeout: 8000, windowsHide: true },
-    )
-    const first = String(stdout).trim().split('\n')[0]
-    const value = Number.parseInt(first, 10)
-    return Number.isFinite(value) && value > 0 ? value : null
+    const { stdout } = await execFileAsync(cmd, args, { timeout: timeoutMs, windowsHide: true })
+    return String(stdout ?? '')
+  } catch {
+    return ''
+  }
+}
+
+/** Total and available system RAM in MiB, from /proc/meminfo or os. */
+async function systemBudgetMiB() {
+  const totalMiB = Math.round(totalmem() / 1024 ** 2)
+  try {
+    const text = await readFile('/proc/meminfo', 'utf8')
+    const available = /^MemAvailable:\s+(\d+) kB/m.exec(text)
+    if (available) {
+      // 0.85: leave the desktop and the model's own compute buffers room; a
+      // budget taken to the last MiB ends in swap thrash, not a faster answer.
+      return { totalMiB, freeMiB: Math.round((Number(available[1]) / 1024) * 0.85) }
+    }
+  } catch {
+    /* not Linux, or unreadable */
+  }
+  return { totalMiB, freeMiB: Math.round(Math.max(0, freemem() / 1024 ** 2) * 0.85) }
+}
+
+/** First `(B)` figure on the line carrying `label`, or null. */
+function pickBytes(text, label) {
+  const line = text.split('\n').find((row) => row.includes(label))
+  if (!line) return null
+  const match = /\(B\):\s*(\d+)/.exec(line)
+  return match ? Number.parseInt(match[1], 10) : null
+}
+
+/** AMD budget through rocm-smi; null when no AMD tooling answers. */
+async function detectAmdBudget() {
+  const vramText = await runQuiet('rocm-smi', ['--showmeminfo', 'vram'])
+  const gttText = await runQuiet('rocm-smi', ['--showmeminfo', 'gtt'])
+  if (!vramText && !gttText) return null
+  const dedicated = (pickBytes(vramText, 'VRAM Total Memory') ?? 0)
+    - (pickBytes(vramText, 'VRAM Total Used Memory') ?? 0)
+  const shared = (pickBytes(gttText, 'GTT Total Memory') ?? 0)
+    - (pickBytes(gttText, 'GTT Total Used Memory') ?? 0)
+  if (dedicated <= 0 && shared <= 0) return null
+  const productText = await runQuiet('rocm-smi', ['--showproductname'])
+  const model = /Card model:\s*(.+)/.exec(productText)?.[1]?.trim()
+  const system = await systemBudgetMiB()
+  // On an integrated part the carve-out is a token 512 MiB and the real pool is
+  // GTT, which is the same RAM the kernel hands out — so the smaller of the two
+  // is the honest figure. Promising the sum would double-count.
+  const budgetMiB = Math.min(Math.round((dedicated + shared) / 1024 ** 2), system.freeMiB)
+  if (budgetMiB <= 0) return null
+  return {
+    vramMiB: budgetMiB,
+    freeMiB: budgetMiB,
+    source: 'rocm-smi',
+    name: model ?? 'AMD GPU',
+    backend: shared > dedicated ? 'vulkan' : 'rocm',
+  }
+}
+
+/** Everything the budget engine needs to know about this machine. */
+async function detectHardware() {
+  const nvidia = await runQuiet('nvidia-smi', [
+    '--query-gpu=name,memory.total,memory.free',
+    '--format=csv,noheader,nounits',
+  ])
+  if (nvidia.trim()) {
+    const [name, total, free] = nvidia.trim().split('\n')[0].split(',').map((s) => s.trim())
+    const totalMiB = Number.parseInt(total, 10)
+    if (Number.isFinite(totalMiB) && totalMiB > 0) {
+      const freeMiB = Number.parseInt(free, 10)
+      return {
+        vramMiB: totalMiB,
+        freeMiB: Number.isFinite(freeMiB) ? freeMiB : null,
+        source: 'nvidia-smi',
+        name: name || 'NVIDIA GPU',
+        backend: 'cuda',
+      }
+    }
+  }
+  const amd = await detectAmdBudget()
+  if (amd) return amd
+  const system = await systemBudgetMiB()
+  return {
+    vramMiB: system.freeMiB,
+    freeMiB: system.freeMiB,
+    source: 'system-ram',
+    name: 'CPU',
+    backend: 'cpu',
+  }
+}
+
+/** Budget in MiB, kept for callers that only need the number. */
+async function detectVramMiB() {
+  const hardware = await detectHardware()
+  return hardware?.vramMiB ?? null
+}
+
+/**
+ * Command line of one live pid, or null when it cannot be read.
+ *
+ * Used to prove a surviving process is ours before killing it. Null is a
+ * distinct answer from "not ours": without a command line there is no evidence
+ * either way, so the caller must leave the process and its record intact.
+ */
+async function readCmdline(pid) {
+  try {
+    if (process.platform === 'linux') {
+      const raw = await readFile(`/proc/${pid}/cmdline`, 'utf8')
+      const text = raw.split('\0').join(' ').trim()
+      return text || null
+    }
+    if (process.platform === 'win32') {
+      const { stdout } = await execFileAsync(
+        'powershell',
+        ['-NoProfile', '-Command',
+         `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+        { timeout: 8000, windowsHide: true },
+      )
+      return String(stdout).trim() || null
+    }
+    const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'command='], { timeout: 8000 })
+    return String(stdout).trim() || null
   } catch {
     return null
   }
+}
+
+/**
+ * Find llama-server: the configured path, then $LLAMA_SERVER, then the managed
+ * `bin` directory beside the model store, then every PATH entry.
+ *
+ * A machine-wide install therefore needs no configuration at all, which is the
+ * difference between a plugin that works on first launch and one that fails
+ * with "找不到 llama-server". Null means genuinely absent.
+ */
+function resolveServerExe(cfg, storeDir) {
+  const exe = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'
+  const candidates = []
+  if (cfg.serverExe) candidates.push(cfg.serverExe)
+  if (process.env.LLAMA_SERVER) candidates.push(process.env.LLAMA_SERVER)
+  candidates.push(join(storeDir, 'bin', exe))
+  for (const dir of String(process.env.PATH ?? '').split(delimiter)) {
+    if (dir) candidates.push(join(dir, exe))
+  }
+  for (const candidate of candidates) {
+    try {
+      if (existsSync(candidate)) return candidate
+    } catch {
+      /* an unreadable PATH entry is not an error */
+    }
+  }
+  return null
 }
 
 /** True when the path names a file this plugin will accept. */
@@ -251,7 +423,9 @@ export function apply(ctx, config = {}) {
   const load = () => readJson(storeFile, { models: [], currentId: null })
   const save = (state) => {
     mkdirSync(storeDir, { recursive: true })
-    writeJson(storeFile, state)
+    // 0600: the store holds per-model LAN API keys, and the default 0644 made
+    // them world-readable on a shared machine.
+    writeJson(storeFile, state, 0o600)
   }
 
   // ---- process control ------------------------------------------------
@@ -259,13 +433,25 @@ export function apply(ctx, config = {}) {
   /** Live children keyed by model id. Only these may be killed. */
   const running = new Map()
 
+  /** Why the last launch-parameter derivation failed, per model id. */
+  const launchFailures = new Map()
+
   /** Launch configuration for one model: derived once, then remembered. */
   const launchParams = async (model, force = false) => {
     if (model.launch && !force) return model.launch
     const info = await readGguf(model.path)
-    if (info.error) return null
-    const vramMiB = await detectVramMiB()
-    if (!vramMiB) return null
+    if (info.error) {
+      launchFailures.set(model.id, info.error)
+      return null
+    }
+    const hardware = await detectHardware()
+    // A configured budget wins: on some drivers the probe is simply wrong, and
+    // the user is the only one who knows what the card can hold.
+    const vramMiB = cfg.vramOverrideMiB > 0 ? cfg.vramOverrideMiB : hardware?.vramMiB
+    if (!vramMiB) {
+      launchFailures.set(model.id, '探测不到可用的显存或内存预算')
+      return null
+    }
 
     // A vision projector only joins the launch when its width matches, so a
     // mismatched file in the same folder cannot silently corrupt output.
@@ -290,11 +476,31 @@ export function apply(ctx, config = {}) {
       reserveMiB: Math.min(RESERVE_MIB, Math.round(vramMiB * 0.2)),
       extraBytes: projectorBytes,
     })
-    if (!plan.fitsEntirely || !plan.contextSize) return null
+    if (!plan.fitsEntirely || !plan.contextSize) {
+      launchFailures.set(model.id, (plan.warnings ?? []).join(' '))
+      return null
+    }
+
+    // Every value below reaches argv verbatim. A missing one produced
+    // `--ctx-size undefined`, which llama-server reported as a parse error far
+    // from the cause, so the values are validated here instead of trusted.
+    const contextSize = Number(model.contextSize ?? plan.contextSize)
+    const kvType = KV_TYPES.includes(plan.kvType) ? plan.kvType : 'f16'
+    const requestedLayers = Number.isInteger(cfg.gpuLayers)
+      ? cfg.gpuLayers
+      : (cfg.backend === 'cpu' ? 0 : plan.gpuLayers)
+    const gpuLayers = Number.isInteger(requestedLayers) && requestedLayers >= 0
+      ? requestedLayers
+      : info.layerCount
+    if (!Number.isInteger(contextSize) || contextSize < 512) {
+      launchFailures.set(model.id, '上下文大小缺失或过小，无法启动')
+      return null
+    }
+    launchFailures.delete(model.id)
     return {
-      contextSize: model.contextSize ?? plan.contextSize,
-      kvType: plan.kvType,
-      gpuLayers: plan.gpuLayers,
+      contextSize,
+      kvType,
+      gpuLayers,
       mmproj,
       // Tiers are computed once and stored on the record: the client polls the
       // model list every few seconds and must not re-read a 6 GB header.
@@ -336,7 +542,26 @@ export function apply(ctx, config = {}) {
     ]
     // llama-server validates the Authorization header itself, so this is real
     // access control rather than a client-side convention.
-    if (lan && apiKey) argv.push('--api-key', apiKey)
+    //
+    // The key goes into a 0600 file, not argv: any local user can read
+    // /proc/<pid>/cmdline, and `ps` must never print a credential.
+    if (lan && apiKey) {
+      try {
+        const keyFile = join(storeDir, `server-${model.id}.keys`)
+        writeFileSync(keyFile, `${apiKey}\n`, { encoding: 'utf8', mode: 0o600 })
+        argv.push('--api-key-file', keyFile)
+      } catch {
+        argv.push('--api-key', apiKey)
+      }
+    }
+    // Device pinning and escape hatches for backends this plugin does not
+    // model; empty entries are skipped so the default argv stays minimal.
+    if (typeof cfg.device === 'string' && cfg.device.trim()) {
+      argv.push('--device', cfg.device.trim())
+    }
+    for (const extra of Array.isArray(cfg.extraArgs) ? cfg.extraArgs : []) {
+      if (typeof extra === 'string' && extra.trim()) argv.push(extra.trim())
+    }
     if (launch.mmproj && existsSync(launch.mmproj)) argv.push('--mmproj', launch.mmproj)
     // The effort levels only nudge the model with a sentence of prompt text it
     // is free to ignore; this flag is the one hard switch. It lives on the
@@ -355,9 +580,24 @@ export function apply(ctx, config = {}) {
     try {
       if (process.platform === 'win32') {
         spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-      } else {
+        return
+      }
+      // The child is spawned detached, so it leads its own process group: kill
+      // the group, not just the leader. llama-server keeps worker threads and
+      // child helpers that otherwise survive and hold the port open.
+      try {
+        process.kill(-pid, 'SIGTERM')
+      } catch {
         process.kill(pid, 'SIGTERM')
       }
+      const hard = setTimeout(() => {
+        try {
+          process.kill(-pid, 'SIGKILL')
+        } catch {
+          /* gone already */
+        }
+      }, 5000)
+      hard.unref?.()
     } catch {
       /* already gone */
     }
@@ -418,28 +658,31 @@ export function apply(ctx, config = {}) {
         alive = false
       }
       if (alive) {
-        // Verify it is ours before touching it.
-        try {
-          const { stdout } = await execFileAsync(
-            'powershell',
-            ['-NoProfile', '-Command',
-             `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
-            { timeout: 8000, windowsHide: true },
-          )
-          const commandLine = String(stdout)
-          const ours = commandLine.includes('llama-server') && commandLine.includes(model.path)
-          if (ours) {
-            killTree(pid)
-          } else {
-            // Not ours: forget the record rather than leaving a wrong pid.
-            delete model.runtime
-            continue
+        // Verify it is ours before touching it. Reading the command line used
+        // to be a powershell-only call, so on Linux every orphan stayed alive
+        // while its record was deleted — the process then held the port with
+        // nothing left to find it by.
+        const commandLine = await readCmdline(pid)
+        if (commandLine === null) {
+          // No evidence either way: keep the record so the next attempt can
+          // still find this process. Deleting it would orphan it for good.
+          continue
+        }
+        if (!commandLine.includes('llama-server') || !commandLine.includes(model.path)) {
+          // Not ours: forget the record rather than leaving a wrong pid.
+          delete model.runtime
+          continue
+        }
+        killTree(pid)
+        // Wait for the port to be free instead of asking once with a 1 ms
+        // budget, which only ever proved the answer was unknowable.
+        if (port) {
+          for (let i = 0; i < 20; i += 1) {
+            if (await probePort(port)) break
+            await new Promise((resolve) => setTimeout(resolve, 250))
           }
-        } catch {
-          /* cannot inspect: leave it alone */
         }
       }
-      if (port) await waitReady(port, 1).catch(() => false)
       delete model.runtime
       // The model stays registered with its own port: on the next start it will
       // listen there again, so the picker entry remains valid.
@@ -454,8 +697,12 @@ export function apply(ctx, config = {}) {
     if (running.has(id)) {
       return { ok: true, message: '已经在运行', port: running.get(id).port }
     }
-    if (!existsSync(cfg.serverExe)) {
-      return { ok: false, error: `找不到 llama-server：${cfg.serverExe}` }
+    const serverExe = resolveServerExe(cfg, storeDir)
+    if (!serverExe) {
+      return {
+        ok: false,
+        error: '找不到 llama-server：请设置 serverExe、环境变量 LLAMA_SERVER，或把二进制放到 <模型目录>/bin/llama-server',
+      }
     }
     if (!existsSync(model.path)) {
       return { ok: false, error: '模型文件不存在，可能已被移动' }
@@ -533,7 +780,7 @@ export function apply(ctx, config = {}) {
       stdio = ['ignore', 'ignore', 'ignore']
     }
 
-    const proc = spawn(cfg.serverExe, buildArgv(model, launch, port), {
+    const proc = spawn(serverExe, buildArgv(model, launch, port), {
       detached: true,
       windowsHide: true,
       stdio,
@@ -1105,9 +1352,15 @@ export function apply(ctx, config = {}) {
           }
         }
 
-        const vramMiB = await detectVramMiB()
+        const detected = await detectHardware()
+        // The same override the launcher honours: a preview that ignored it
+        // would recommend against what `start` actually does.
+        const vramMiB = cfg.vramOverrideMiB > 0 ? cfg.vramOverrideMiB : detected?.vramMiB
         const hardware = {
           vramMiB,
+          source: detected?.source ?? 'unknown',
+          name: detected?.name ?? '',
+          backend: detected?.backend ?? 'cpu',
           // Desktop compositing and other apps keep a slice; a flat reserve is
           // more honest than pretending the whole card is available.
           reserveMiB: vramMiB ? Math.min(RESERVE_MIB, Math.round(vramMiB * 0.2)) : 0,
@@ -1130,7 +1383,7 @@ export function apply(ctx, config = {}) {
           : {
               contextSize: null, kvType: null, gpuLayers: null,
               estimatedVramBytes: null, fitsEntirely: null, tiers: [],
-              warnings: ['没有探测到 NVIDIA 显卡，无法估算显存预算。'],
+              warnings: ['探测不到可用的显存或内存预算，无法给出推荐参数；可在配置里用 vramOverrideMiB 手动指定。'],
             }
 
         // Only mention the projector when it actually costs something. Naming a
@@ -1159,7 +1412,7 @@ export function apply(ctx, config = {}) {
           info,
           plan,
           companions,
-          hardware: { vramMiB, reserveMiB: hardware.reserveMiB },
+          hardware,
           // Re-picking an installed file must not offer to add it twice.
           alreadyAdded: state.models.find((m) => m.path === args.path)?.id ?? null,
         }
@@ -1197,7 +1450,9 @@ export function apply(ctx, config = {}) {
           }
         }
 
-        const id = `m_${Date.now().toString(36)}`
+        // randomUUID, not a timestamp: two adds in the same millisecond used to
+        // produce the same id, and the second silently overwrote the first.
+        const id = `m_${randomUUID()}`
         // A dedicated port from the start: the registered endpoint must not move
         // when the model is stopped and started again.
         const port = await findFreePort(cfg.portStart)
@@ -1497,6 +1752,8 @@ export function apply(ctx, config = {}) {
         pruneRunning()
         const snapshot = runningSnapshot()
         const state = load()
+        const hardware = await detectHardware()
+        const resolvedExe = resolveServerExe(cfg, storeDir)
         // Addresses another machine could reach, for the card to print once LAN
         // access is on. Loopback and link-local entries are not useful there.
         const lanAddresses = []
@@ -1515,8 +1772,15 @@ export function apply(ctx, config = {}) {
           stale: state.models
             .filter((m) => m.runtime && !running.has(m.id))
             .map((m) => ({ id: m.id, pid: m.runtime.pid, port: m.runtime.port })),
-          serverExe: cfg.serverExe,
-          serverExeFound: existsSync(cfg.serverExe),
+          // The resolved path, not the configured one: the panel decides whether
+          // a model can be started from this, and an empty serverExe is a valid
+          // configuration when the binary sits on PATH.
+          serverExe: resolvedExe ?? '',
+          serverExeFound: Boolean(resolvedExe),
+          hardware,
+          // Why the last launch-parameter derivation failed, per model. Without
+          // it the panel could only say "cannot start" and never why.
+          launchFailures: Object.fromEntries(launchFailures),
           lanAddresses,
           // Keys are shown once, on generation. The card needs to know whether
           // one exists, not what it is.
