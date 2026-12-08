@@ -198,9 +198,17 @@ function probePort(port, host = '127.0.0.1', timeoutMs = 700) {
   })
 }
 
-/** First free port at or above `start`, scanning a bounded range. */
-async function findFreePort(start) {
+/**
+ * First free port at or above `start`, scanning a bounded range.
+ *
+ * `taken` holds ports already promised to other models. A port probes as free
+ * while its model is stopped, so without this every model added in one session
+ * received the same port — and the model picker then pointed every entry at
+ * whichever model happened to be running.
+ */
+async function findFreePort(start, taken = null) {
   for (let port = start; port < start + 100; port += 1) {
+    if (taken?.has(port)) continue
     if (!(await probePort(port))) return port
   }
   return null
@@ -1455,7 +1463,8 @@ export function apply(ctx, config = {}) {
         const id = `m_${randomUUID()}`
         // A dedicated port from the start: the registered endpoint must not move
         // when the model is stopped and started again.
-        const port = await findFreePort(cfg.portStart)
+        const taken = new Set(state.models.map((m) => m.port).filter(Boolean))
+        const port = await findFreePort(cfg.portStart, taken)
         if (port === null) return { ok: false, error: '找不到可用端口' }
 
         const model = {
@@ -1828,7 +1837,8 @@ export function apply(ctx, config = {}) {
       let changed = false
       for (const model of state.models) {
         if (!model.port) {
-          const port = await findFreePort(cfg.portStart)
+          const taken = new Set(state.models.map((m) => m.port).filter(Boolean))
+          const port = await findFreePort(cfg.portStart, taken)
           if (port === null) continue
           model.port = port
           changed = true
