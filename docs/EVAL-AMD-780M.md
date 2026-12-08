@@ -65,11 +65,11 @@ bash install.sh --backend auto --model qwen3-4b -y
 
 ```bash
 # 单次速度测试：起 server → 一次 /v1/chat/completions → 读 timings
-node bench.mjs --model <model.gguf> --ctx 8192 --kv q4_0 --ngl 99 \
+node tools/bench.mjs --model <model.gguf> --ctx 8192 --kv q4_0 --ngl 99 \
   --port 8320 --max-tokens 512 --extra reasoning=off
 
 # goal 闭环：生成 → 自检 → 回灌
-node goal-loop.mjs --model <model.gguf> --ctx 8192 --ngl 99 \
+node tools/goal-loop.mjs --model <model.gguf> --ctx 8192 --ngl 99 \
   --port 8310 --turns 3 --max-tokens 2200 --extra reasoning=off --out snake.html
 ```
 
