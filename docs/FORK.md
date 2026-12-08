@@ -91,3 +91,25 @@ stop     → 已停止，端口释放
 - 核显的预算等于「系统还能给出多少内存」，探测值随系统负载浮动，所以同一模型在空闲与满载时推荐的上下文可能不同。
 - 预算里固定的 `RESERVE_MIB = 700`（桌面合成 + 计算缓冲区）是按 27B + 64K 的实测留的；小模型上偏保守，想要更大上下文可以调 `vramOverrideMiB`。
 - `--flash-attn on` 在 Vulkan 后端目前可用，但不同驱动版本表现不一；出问题时用 `extraArgs: ['--flash-attn', 'off']` 退回。
+
+## 一键安装脚本
+
+`install.sh` 把「装二进制 + link 插件 + 写配置」收成一条命令，运行时只依赖 bash 3.2+ 与 node（不依赖 jq / python）。
+
+- 平台识别：`uname -s` → linux / macos / windows（MINGW、MSYS、CYGWIN 都归为 windows），`uname -m` → x64 / arm64。Windows 下用 `cygpath -m` 把路径转成 node 能接受的形态。
+- 后端选择：macOS 直接 metal；否则有 `nvidia-smi` 走 cuda，有 `vulkaninfo` 走 vulkan，最后才 rocm，都没有则 cpu。Vulkan 排在 rocm 前面是有意的：ROCm 只覆盖部分 gfx 型号（780M 的 gfx1103 不在官方支持列表里），自动挑它更容易装到跑不起来的构建。
+- 资产匹配：读 `api.github.com/repos/ggml-org/llama.cpp/releases/tags/<build>`，用正则匹配 `browser_download_url`，例如 linux x64 vulkan 匹配 `bin-ubuntu-vulkan-x64\.tar\.gz`。tar.gz 用 `tar --strip-components=1`，zip 用 `unzip`，没有 unzip 的 Windows 退回 PowerShell `Expand-Archive`。
+- 落点：`$DSH_HOME/local-models/bin/llama-server`，正好是本 fork 的二进制自动发现路径之一，所以写进配置的 `serverExe` 只是显式化，把整个目录搬走也不会坏。
+- 配置层：用 `# >>> dsh-local-models installer <<<` / `# <<< ... <<<` 标记包裹，重跑只替换标记之间那一段，用户自己写的其它条目既不会被删也不会被重排。
+- 幂等：已有可用二进制（受管目录 / 配置里的 serverExe / PATH）就跳过下载，`--force` 才重下。
+- `--uninstall` 反向操作；`--purge` 连 `$DSH_HOME/local-models` 一起删。
+
+分支验证记录（本机，Linux x64 + AMD 780M）：
+
+```
+dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 8 条将执行的命令
+全新安装      下载 → 解压 99 MB 到 local-models/bin → 写入 profile → --list-devices 报 Vulkan0: 780M (12163 MiB)
+重跑          走「已有托管 llama-server」分支，配置层标记数仍为 1，package.json 依赖数不变
+模型登记      --model-url file:///…/dummy.gguf → models.json 权限 0600，path 无日志污染
+卸载          --uninstall --purge 后 store 目录消失、dependencies 与 bundles 恢复原样
+```

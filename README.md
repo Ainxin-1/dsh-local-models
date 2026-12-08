@@ -20,19 +20,39 @@
 
 ## 安装
 
-### 前置：llama-server
-
-从 [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) 下载对应平台的 `llama-server`，记下路径。
-
-> 三元量化（如 TQ1_0）等特殊量化需要对应的 fork，上游版可能不认。
-
-### 装插件
+### 一键安装（推荐）
 
 ```bash
-git clone https://github.com/OWNER/dsh-local-models.git
+git clone https://github.com/lilyco-42/dsh-local-models.git
+cd dsh-local-models
+./install.sh
 ```
 
-然后在 DSH 里把该目录作为插件源加入，或在 profile 的 `package.json` 里声明：
+脚本只依赖 bash 3.2+ 与 node，在下面三个平台都跑得通：
+
+| 平台 | 入口 | 说明 |
+|---|---|---|
+| Linux | `./install.sh` | 自动从 GitHub release 拉对应后端（vulkan / rocm / cuda / cpu）的 llama.cpp 构建 |
+| macOS | `./install.sh` | 取 `macos-arm64` / `macos-x64` 构建，后端 metal |
+| Windows | `bash install.sh`（Git Bash / MSYS2） | 取 `win-vulkan-x64` 等 zip，用 `unzip` 或 PowerShell `Expand-Archive` 解压 |
+
+它会做完四件事：把 llama-server 落到 `$DSH_HOME/local-models/bin/`、把插件 `link:` 进 profile 的 `package.json` 并加进 `dsh.profile.bundles`、在 `cordis.patch.yml` 里写一段带标记的配置（重跑只替换自己那段，不动别人的内容）、可选下载一个能直接跑的 GGUF 并登记进模型清单。
+
+常驻参数：
+
+```bash
+./install.sh --dry-run                 # 只打印将要做什么
+./install.sh --backend cpu             # 没有可用加速器时
+./install.sh --model qwen3-1.7b        # 顺带下载并登记一个小模型
+./install.sh --server-exe /path/to/llama-server   # 复用现成二进制，不下载
+./install.sh --uninstall [--purge]     # 撤销（--purge 连模型与二进制一起删）
+```
+
+装完重启 DSH：加载器只在启动时读 profile。
+
+### 手动安装
+
+自己准备 `llama-server`（[llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases)），或在 profile 里声明插件：
 
 ```json
 {
@@ -42,21 +62,31 @@ git clone https://github.com/OWNER/dsh-local-models.git
 }
 ```
 
-### 配置
-
-首次使用需要在插件配置里填 `serverExe`：
+二进制有三种被找到的方式，按顺序尝试：配置里的 `serverExe` → 环境变量 `LLAMA_SERVER` → `$DSH_HOME/local-models/bin/llama-server` → `PATH`。所以手动安装只需要写最小配置：
 
 ```yaml
 - id: dsh-local-models
   config:
-    serverExe: 'C:\llama.cpp\llama-server.exe'   # 改成你的路径
     portStart: 8200
     threads: 8
     attachProjector: true
     autoStart: false
 ```
 
-不填也能打开面板，但「启动」按钮会提示未配置。
+> 三元量化（如 TQ1_0）等特殊量化需要对应的 fork，上游版可能不认。
+
+### 非 NVIDIA 显卡
+
+显存探测支持 `nvidia-smi`、`rocm-smi`（AMD APU / dGPU，实测 780M 报 6.3–7.1 GB 预算）、以及拿系统内存兜底的 CPU 路径。想强制某种后端：
+
+```yaml
+config:
+  backend: vulkan        # auto | vulkan | rocm | cpu
+  device: 'Vulkan0'      # 多卡时选设备
+  gpuLayers: null        # null=全上，cpu 后端自动 0，也可手填层数
+  vramOverrideMiB: 0     # 探测不准时手动指定预算
+  extraArgs: []          # 原样追加给 llama-server
+```
 
 ## 用法
 
