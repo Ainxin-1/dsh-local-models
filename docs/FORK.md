@@ -122,3 +122,11 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 非 tty 时进度条换成 `-sS`，否则日志里会塞进几百行井号。
 - 多片模型用逗号分隔（`--model-file a-00001-of-00002.gguf,b-00002-of-00002.gguf`），只登记第一片，其余分片由 llama.cpp 自己找。
 - 实测（千兆宽带）：hf-mirror 396 MB / 18 s（≈22 MB/s），ModelScope 1.1 GB / 95 s（≈12 MB/s）；41 MB 残片续传至 491400032 字节校验通过。
+### 市场标签：面板内下载
+
+- 同一张 23 条模型表搬进宿主侧 `CATALOG`（index.js 模块级常量），client 端只读 `catalog` op 的返回，不在 UI 里硬编码任何仓库或文件名——两边同步只需改一处表。
+- 新增三个 op：`catalog`（给每行附 `downloaded` / `registered` / `progress`）、`download`（立即返回 `{ok, file, total}`，传输在后台跑）、`downloadCancel`（`AbortController.abort`）。
+- 进度上报不靠服务端状态机：`fetchInto` 在写盘时累加 `job.received`，client 每 1.5 s 拉一次 `catalog` 读这个数，速率由两次样本差分算。
+- 续传与服务端一致：`.part` 存在就带 `Range: bytes=<已有字节>-`，只有 `206` 才 append，否则按覆盖重写——避免某些镜像忽略 Range 却回 200 把文件拼坏。
+- 体积校验沿用表里的字节数，不符就删掉半截文件并报「体积不符」，不会把坏文件登记成模型。
+- 下载完成后直接复用 `add` op 登记，所以下完立刻出现在「已安装」里，端口沿用设备终身固定规则。

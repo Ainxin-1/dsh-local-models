@@ -114,6 +114,31 @@ window.__ModuleLoader__.load({
         fontSize: '12px',
         color: 'var(--dsw-alias-label-caption)',
       },
+      track: {
+        height: '6px',
+        borderRadius: '3px',
+        background: 'var(--dsw-alias-border-secondary, rgba(128,128,128,.25))',
+        overflow: 'hidden',
+        marginTop: '10px',
+      },
+      fill: {
+        height: '100%',
+        background: 'var(--dsw-alias-accent-fill, #3b82f6)',
+        transition: 'width 240ms linear',
+      },
+      badge: (tone) => ({
+        display: 'inline-flex',
+        alignItems: 'center',
+        height: '22px',
+        padding: '0 8px',
+        borderRadius: '6px',
+        fontSize: '12px',
+        fontFamily: 'inherit',
+        whiteSpace: 'nowrap',
+        color: tone === 'error'
+          ? 'var(--dsw-alias-label-error, #dc2626)'
+          : 'var(--dsw-alias-label-caption)',
+      }),
       // Popover cell: label left, value right, chevron at the end — the same
       // shape the host uses for 模型 and 推理等级.
       tierChip: {
@@ -1048,12 +1073,159 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** The marketplace tab — intentionally a placeholder for now. */
+    /**
+     * One catalog row. Split out of MarketTab so the three states (running,
+     * downloaded, idle) can be rendered and checked on their own — the tab
+     * itself needs a live fetch to leave its loading state.
+     */
+    function MarketRow(props) {
+      const { entry, busy, rate, onDownload, onCancel } = props
+      const progress = entry.progress
+      const state = progress?.state
+      const total = progress?.total || entry.bytes
+      const received = progress?.received ?? 0
+      const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0
+
+      let action
+      if (state === 'running') {
+        action = h('button', { style: css.btn(false), onClick: () => onCancel(entry.alias) }, '取消')
+      } else if (entry.registered) {
+        action = h('span', { style: css.badge('muted') }, '已在列表')
+      } else if (entry.downloaded) {
+        action = h('span', { style: css.badge('muted') }, '已下载 · 未登记')
+      } else {
+        action = h('button', {
+          style: css.btn(true),
+          disabled: busy,
+          onClick: () => onDownload(entry.alias),
+        }, busy ? '提交中…' : '下载')
+      }
+
+      return h('div', { style: css.card },
+        h('div', { style: css.row },
+          h('div', { style: { minWidth: 0 } },
+            h('div', { style: { fontWeight: 500 } }, entry.alias),
+            h('div', { style: css.mono }, entry.repo + ' · ' + entry.file),
+            h('div', { style: { ...css.mono, marginTop: '2px' } },
+              (sizeText(entry.bytes) ?? '—') + ' · ' + entry.note),
+          ),
+          action,
+        ),
+        state === 'running'
+          ? h('div', null,
+              h('div', { style: css.track }, h('div', { style: { ...css.fill, width: percent + '%' } })),
+              h('div', { style: { ...css.mono, marginTop: '6px' } },
+                (sizeText(received) ?? '0 MB') + ' / ' + (sizeText(total) ?? '—')
+                + ' · ' + percent + '%'
+                + (rate ? ' · ' + rate : '')
+                + (progress?.url ? ' · ' + progress.url.replace(/^https?:\/\//, '').slice(0, 40) : '')),
+            )
+          : null,
+        state === 'error' && progress?.error
+          ? h('div', { style: { ...css.mono, marginTop: '8px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, progress.error)
+          : null,
+        state === 'cancelled'
+          ? h('div', { style: { ...css.mono, marginTop: '8px' } }, '已取消（再次下载会从断点续传）')
+          : null,
+      )
+    }
+
+    /**     * The marketplace tab: the same catalog install.sh offers, downloaded
+     * mirror-first (HF_ENDPOINT → hf-mirror → ModelScope → huggingface).
+     *
+     * The host starts the transfer and returns immediately; this tab polls
+     * `catalog` for progress so a 2.5 GB download never pins a request (or a
+     * disabled button) open.
+     */
     function MarketTab() {
-      return h('div', { style: css.empty },
-        h('div', { style: { marginBottom: '8px', fontWeight: 500 } }, '模型市场'),
-        h('div', null, '从镜像站检索并下载 GGUF 模型。'),
-        h('div', { style: { ...css.mono, marginTop: '12px' } }, '计划中 — 核心链路完成后接入'),
+      const [view, setView] = React.useState(null)
+      const [busy, setBusy] = React.useState(null)
+      const [notice, setNotice] = React.useState(null)
+      // alias -> { at, bytes }: the rate needs a previous sample, not a clock.
+      const samples = React.useRef(new Map())
+
+      const refresh = React.useCallback(() => {
+        void call({ op: 'catalog' }).then((r) => {
+          if (r.ok) setView(r)
+        })
+      }, [])
+
+      React.useEffect(() => {
+        refresh()
+      }, [refresh])
+
+      const entries = view?.entries ?? []
+      const running = entries.some((e) => e.progress?.state === 'running')
+
+      React.useEffect(() => {
+        if (!running) return undefined
+        const timer = setInterval(refresh, 1500)
+        return () => clearInterval(timer)
+      }, [running, refresh])
+
+      /** Bytes per second for one running download, from the last two samples. */
+      const rateText = (entry) => {
+        const now = Date.now()
+        const previous = samples.current.get(entry.alias)
+        const received = entry.progress?.received ?? 0
+        samples.current.set(entry.alias, { at: now, bytes: received })
+        if (!previous) return null
+        const seconds = (now - previous.at) / 1000
+        const bytes = received - previous.bytes
+        if (seconds <= 0 || bytes <= 0) return null
+        return sizeText(bytes / seconds) + '/s'
+      }
+
+      const download = (alias) => {
+        setBusy(alias)
+        setNotice(null)
+        void call({ op: 'download', alias }).then((r) => {
+          setBusy(null)
+          if (!r.ok) setNotice({ kind: 'error', text: r.error })
+          refresh()
+        })
+      }
+
+      const cancel = (alias) => {
+        samples.current.delete(alias)
+        void call({ op: 'downloadCancel', alias }).then(() => refresh())
+      }
+
+      const noticeBar = notice
+        ? h('div', {
+            style: {
+              marginTop: '12px',
+              fontSize: '13px',
+              color: notice.kind === 'error'
+                ? 'var(--dsw-alias-label-error, #dc2626)'
+                : 'var(--dsw-alias-label-caption)',
+            },
+          }, notice.text)
+        : null
+
+      if (!view) {
+        return h('div', { style: css.empty }, '正在读取模型目录…')
+      }
+
+      return h('div', null,
+        h('div', { style: { ...css.mono, marginBottom: '12px' } },
+          '下载到 ' + view.modelsDir,
+          h('br'),
+          '镜像顺序：' + view.mirrors.map((url) => {
+            try { return new URL(url).host } catch { return url }
+          }).join(' → '),
+        ),
+        ...entries.map((entry) =>
+          h(MarketRow, {
+            key: entry.alias,
+            entry,
+            busy: busy === entry.alias,
+            rate: entry.progress?.state === 'running' ? rateText(entry) : null,
+            onDownload: download,
+            onCancel: cancel,
+          }),
+        ),
+        noticeBar,
       )
     }
 
@@ -1062,7 +1234,7 @@ window.__ModuleLoader__.load({
       const [tab, setTab] = React.useState('installed')
       return h('div', { style: css.page },
         h('div', { style: css.title }, '本地模型'),
-        h('div', { style: css.subtitle }, '管理本地模型：添加、选择、启动。'),
+        h('div', { style: css.subtitle }, '管理本地模型：在市场里下载，或用「添加」选一个已有文件。'),
         h('div', { style: css.tabs },
           h('button', {
             style: css.tab(tab === 'installed'),

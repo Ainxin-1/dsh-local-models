@@ -11,7 +11,8 @@
  */
 
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { readFile, readdir, stat } from 'node:fs/promises'
+import { readFile, readdir, rename, stat, unlink } from 'node:fs/promises'
+import { Readable } from 'node:stream'
 import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { basename, delimiter, dirname, extname, join } from 'node:path'
@@ -60,6 +61,60 @@ const DEFAULTS = {
 
 /** Extensions offered in the browser and accepted by `add`. */
 const MODEL_EXTENSIONS = ['.gguf']
+
+/**
+ * Downloadable models, mirror-first.
+ *
+ * `bytes` is the published `x-linked-size`: a finished `.part` is verified
+ * against it instead of trusted, and a mismatch keeps the partial file so the
+ * next attempt resumes. The table is the same one install.sh offers, so the
+ * panel and the installer never disagree.
+ */
+const CATALOG = `
+qwen3-0.6b|unsloth/Qwen3-0.6B-GGUF|Qwen3-0.6B-Q4_K_M.gguf|396705472|0.4 GB · 最快，用于验证链路
+qwen3-1.7b|unsloth/Qwen3-1.7B-GGUF|Qwen3-1.7B-Q4_K_M.gguf|1107409472|1.1 GB · 通用小模型
+qwen3-4b|unsloth/Qwen3-4B-GGUF|Qwen3-4B-Q4_K_M.gguf|2497281312|2.5 GB · 推荐起步
+qwen3-8b|unsloth/Qwen3-8B-GGUF|Qwen3-8B-Q4_K_M.gguf|5027784512|5.0 GB · 8 GB 内存可跑
+qwen3-14b|unsloth/Qwen3-14B-GGUF|Qwen3-14B-Q4_K_M.gguf|9001753984|9.0 GB · 需 16 GB 内存
+qwen3-32b|unsloth/Qwen3-32B-GGUF|Qwen3-32B-Q4_K_M.gguf|19762150048|19.8 GB · 需 32 GB 内存
+qwen3-30b-a3b|unsloth/Qwen3-30B-A3B-GGUF|Qwen3-30B-A3B-Q4_K_M.gguf|18556686912|18.6 GB · MoE，激活 3B
+qwen2.5-0.5b|Qwen/Qwen2.5-0.5B-Instruct-GGUF|qwen2.5-0.5b-instruct-q4_k_m.gguf|491400032|0.5 GB
+qwen2.5-1.5b|Qwen/Qwen2.5-1.5B-Instruct-GGUF|qwen2.5-1.5b-instruct-q4_k_m.gguf|1117320736|1.1 GB
+qwen2.5-3b|Qwen/Qwen2.5-3B-Instruct-GGUF|qwen2.5-3b-instruct-q4_k_m.gguf|2104932768|2.1 GB
+qwen2.5-7b|bartowski/Qwen2.5-7B-Instruct-GGUF|Qwen2.5-7B-Instruct-Q4_K_M.gguf|4683074240|4.7 GB
+qwen2.5-coder-1.5b|bartowski/Qwen2.5-Coder-1.5B-Instruct-GGUF|Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf|986048800|1.0 GB · 写代码
+qwen2.5-coder-7b|Qwen/Qwen2.5-Coder-7B-Instruct-GGUF|qwen2.5-coder-7b-instruct-q4_k_m.gguf|4683073536|4.7 GB · 写代码
+qwen2.5-coder-14b|bartowski/Qwen2.5-Coder-14B-Instruct-GGUF|Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf|8988111072|9.0 GB · 写代码
+deepseek-r1-qwen-1.5b|bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF|DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf|1117320800|1.1 GB · 带推理
+deepseek-r1-qwen-7b|bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF|DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf|4683073504|4.7 GB · 带推理
+deepseek-r1-0528-qwen3-8b|unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF|DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf|5027785216|5.0 GB · 带推理
+llama-3.2-1b|bartowski/Llama-3.2-1B-Instruct-GGUF|Llama-3.2-1B-Instruct-Q4_K_M.gguf|807694464|0.8 GB
+llama-3.2-3b|bartowski/Llama-3.2-3B-Instruct-GGUF|Llama-3.2-3B-Instruct-Q4_K_M.gguf|2019377696|2.0 GB
+gemma-2-2b|bartowski/gemma-2-2b-it-GGUF|gemma-2-2b-it-Q4_K_M.gguf|1708582752|1.7 GB
+gemma-3-4b|unsloth/gemma-3-4b-it-GGUF|gemma-3-4b-it-Q4_K_M.gguf|2489894016|2.5 GB · 多模态
+phi-4-mini|bartowski/microsoft_Phi-4-mini-instruct-GGUF|microsoft_Phi-4-mini-instruct-Q4_K_M.gguf|2491874688|2.5 GB
+mistral-7b-v0.3|bartowski/Mistral-7B-Instruct-v0.3-GGUF|Mistral-7B-Instruct-v0.3-Q4_K_M.gguf|4372812000|4.4 GB
+`.trim().split('\n').map((line) => {
+  const [alias, repo, file, bytes, note] = line.split('|')
+  return { alias, repo, file, bytes: Number(bytes), note }
+})
+
+/**
+ * Candidate URLs for one model, in the order they are tried.
+ *
+ * `HF_ENDPOINT` wins when set, then the two China mirrors, then upstream. The
+ * mirrors serve identical bytes; ModelScope uses `/resolve/master/` while the
+ * Hugging Face protocol uses `/resolve/main/`.
+ */
+function mirrorUrls(repo, file) {
+  const urls = []
+  const endpoint = (process.env.HF_ENDPOINT ?? '').trim().replace(/\/+$/, '')
+  if (endpoint) urls.push(`${endpoint}/${repo}/resolve/main/${file}`)
+  urls.push(`https://hf-mirror.com/${repo}/resolve/main/${file}`)
+  urls.push(`https://modelscope.cn/models/${repo}/resolve/master/${file}`)
+  urls.push(`https://huggingface.co/${repo}/resolve/main/${file}`)
+  return [...new Set(urls)]
+}
 
 /** Read a JSON file, returning `fallback` when it is absent or unreadable. */
 function readJson(path, fallback) {
@@ -434,6 +489,153 @@ export function apply(ctx, config = {}) {
     // 0600: the store holds per-model LAN API keys, and the default 0644 made
     // them world-readable on a shared machine.
     writeJson(storeFile, state, 0o600)
+  }
+
+  // ---- model downloads ------------------------------------------------
+
+  /**
+   * Live downloads, keyed by alias.
+   *
+   * The HTTP request returns at once and the panel polls `catalog` for
+   * progress: a 2.5 GB model must not hold an open request open for minutes.
+   * A failed attempt leaves its `.part` in place so the next one resumes.
+   */
+  const downloads = new Map()
+
+  /** Stream one URL into `part`, resuming from whatever is already there. */
+  const fetchInto = async (url, part, entry, job) => {
+    let offset = 0
+    if (existsSync(part)) offset = (await stat(part)).size
+    if (entry.bytes > 0 && offset > entry.bytes) {
+      // A truncated or foreign file: start over rather than append garbage.
+      await unlink(part).catch(() => {})
+      offset = 0
+    }
+
+    const headers = offset > 0 ? { range: `bytes=${offset}-` } : {}
+    const res = await fetch(url, { headers, redirect: 'follow', signal: job.controller.signal })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    // 206 means the range was honoured; 200 with a Range header means the
+    // server ignored it and is resending from byte zero.
+    const append = offset > 0 && res.status === 206
+    if (!append) offset = 0
+
+    job.received = offset
+    const sink = createWriteStream(part, { flags: append ? 'a' : 'w' })
+    try {
+      for await (const chunk of Readable.fromWeb(res.body)) {
+        job.received += chunk.length
+        if (!sink.write(chunk)) await new Promise((resolve) => sink.once('drain', resolve))
+      }
+    } finally {
+      await new Promise((resolve, reject) => sink.end((error) => (error ? reject(error) : resolve())))
+    }
+  }
+
+  /** Download one catalog entry, then register it as a model. */
+  const downloadModel = (alias) => {
+    const entry = CATALOG.find((item) => item.alias === alias)
+    if (!entry) return { ok: false, error: `未知模型：${alias}` }
+    const live = downloads.get(alias)
+    if (live && live.state === 'running') return { ok: true, already: true }
+
+    const target = join(storeDir, entry.file)
+    if (existsSync(target)) return { ok: false, error: '这个模型已经下载过了' }
+
+    const job = {
+      alias,
+      file: entry.file,
+      total: entry.bytes,
+      received: 0,
+      state: 'running',
+      error: '',
+      url: '',
+      controller: new AbortController(),
+    }
+    downloads.set(alias, job)
+    mkdirSync(storeDir, { recursive: true })
+
+    // Detached from the request that started it; progress lives in `downloads`.
+    void (async () => {
+      const part = `${target}.part`
+      let lastError = ''
+      try {
+        for (const url of mirrorUrls(entry.repo, entry.file)) {
+          job.url = url
+          try {
+            await fetchInto(url, part, entry, job)
+            if (entry.bytes > 0) {
+              const size = (await stat(part)).size
+              if (size !== entry.bytes) {
+                throw new Error(`体积不符：期望 ${entry.bytes}，实得 ${size}`)
+              }
+            }
+            await rename(part, target)
+            job.state = 'done'
+            job.received = entry.bytes || job.received
+            // Registering reuses `add`, so a downloaded model gets the same
+            // port allocation, launch derivation and provider row as a
+            // hand-picked file.
+            const added = await dispatch({ op: 'add', path: target })
+            job.registered = Boolean(added?.ok)
+            if (!added?.ok) job.error = added?.error ?? '登记失败'
+            return
+          } catch (error) {
+            if (job.controller.signal.aborted) {
+              job.state = 'cancelled'
+              job.error = '已取消'
+              return
+            }
+            lastError = String(error?.message ?? error)
+          }
+        }
+        job.state = 'error'
+        job.error = lastError || '所有镜像都失败了'
+      } catch (error) {
+        job.state = 'error'
+        job.error = String(error?.message ?? error)
+      }
+    })()
+
+    return { ok: true, file: entry.file, total: entry.bytes }
+  }
+
+  /** Catalog with per-entry download state, plus the mirror order in use. */
+  const catalogView = async () => {
+    const onDisk = new Set()
+    try {
+      for (const name of await readdir(storeDir)) onDisk.add(name)
+    } catch {
+      // A missing store directory simply means nothing is downloaded yet.
+    }
+    const state = load()
+    const registered = new Set(state.models.map((m) => basename(m.path)))
+    return {
+      ok: true,
+      modelsDir: storeDir,
+      mirrors: mirrorUrls('OWNER/REPO', 'FILE'),
+      entries: CATALOG.map((entry) => {
+        const live = downloads.get(entry.alias)
+        return {
+          alias: entry.alias,
+          repo: entry.repo,
+          file: entry.file,
+          bytes: entry.bytes,
+          note: entry.note,
+          downloaded: onDisk.has(entry.file),
+          registered: registered.has(entry.file),
+          progress: live
+            ? {
+                state: live.state,
+                received: live.received,
+                total: live.total,
+                error: live.error,
+                url: live.url,
+              }
+            : null,
+        }
+      }),
+    }
   }
 
   // ---- process control ------------------------------------------------
@@ -1315,6 +1517,25 @@ export function apply(ctx, config = {}) {
 
   const dispatch = async ({ op, ...args }) => {
     switch (op) {
+      // ---- downloadable catalog (mirror-first) ----
+      case 'catalog':
+        return catalogView()
+
+      case 'download':
+        if (typeof args.alias !== 'string' || !args.alias) {
+          return { ok: false, error: 'alias required' }
+        }
+        return downloadModel(args.alias)
+
+      case 'downloadCancel': {
+        const job = downloads.get(args.alias)
+        if (!job || job.state !== 'running') return { ok: true, idle: true }
+        job.state = 'cancelled'
+        job.error = '已取消'
+        job.controller.abort()
+        return { ok: true }
+      }
+
       // ---- model list ----
       case 'list': {
         const state = load()
