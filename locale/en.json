@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "title": "Local models",
+    "description": "Add GGUF models, pick one, and start it — without editing a config file or typing a command.",
+    "detail": "docs/DETAIL.md"
+  },
+  "panel": {
+    "label": "Models"
+  }
+}

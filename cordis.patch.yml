@@ -1,0 +1,20 @@
+- insert:
+    - id: dsh-local-models
+      name: 'dsh-local-models'
+      config:
+        # 模型清单存放位置（JSON），相对 $DSH_HOME
+        modelsDir: 'local-models'
+        # 本地服务分配的端口起点，占用时向上递增
+        portStart: 8200
+        # llama-server 可执行文件（必填）。
+        # Windows 示例：'C:\llama.cpp\llama-server.exe'
+        # macOS / Linux 示例：'/usr/local/bin/llama-server'
+        serverExe: ''
+        threads: 8
+        startupTimeoutMs: 180000
+        # 是否自动挂载同目录的视觉投影器（mmproj）。
+        # 它和权重共用显存预算，小显存卡上会占掉几百 MB。
+        # 纯文本使用、想要更大上下文时设为 false。
+        attachProjector: true
+        # DSH 启动时是否自动拉起当前模型。默认关，交给模型菜单里的开关控制。
+        autoStart: false

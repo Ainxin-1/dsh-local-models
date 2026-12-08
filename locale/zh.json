@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "title": "本地模型",
+    "description": "添加 GGUF 模型、选择、启动，不用改配置文件，也不用敲命令。",
+    "detail": "docs/DETAIL.md"
+  },
+  "panel": {
+    "label": "模型"
+  }
+}

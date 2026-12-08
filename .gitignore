@@ -1,0 +1,13 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+Thumbs.db
+
+# 本地模型与运行时，体积大且不该进仓库
+*.gguf
+runtime/
+
+# 本地配置
+.env
+*.local
