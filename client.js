@@ -40,15 +40,48 @@ window.__ModuleLoader__.load({
       return `${(bytes / 1024 ** 2).toFixed(0)} MB`
     }
 
+    /** Compact count for download/like totals: 1200 -> 1.2k, 335240 -> 335k. */
+    const compactCount = (value) => {
+      const n = Number(value)
+      if (!Number.isFinite(n) || n <= 0) return '0'
+      if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M'
+      if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k'
+      return String(n)
+    }
+
     // ---- styles -------------------------------------------------------
 
     const css = {
+      // The host gives a custom panel no scroll container of its own, so this
+      // root owns the height and the tab body below is the scroll area. Without
+      // it the 23-row market list is clipped at the viewport and there is
+      // nothing to drag.
       page: {
         padding: '24px 32px',
         maxWidth: '900px',
+        height: '100%',
+        // When the host renders this panel into an auto-height box, 100% is
+        // auto and nothing would scroll — the cap keeps the body bounded.
+        maxHeight: '100vh',
+        minHeight: 0,
+        boxSizing: 'border-box',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
         color: 'var(--dsw-alias-label-primary)',
         fontSize: '14px',
         lineHeight: '1.6',
+      },
+      body: {
+        flex: '1 1 auto',
+        minHeight: 0,
+        maxHeight: 'calc(100vh - 220px)',
+        overflowY: 'auto',
+        overflowX: 'hidden',
+        // Room for the scrollbar so rows do not shift under it.
+        paddingRight: '6px',
+        // Keep the last row off the panel edge when scrolled to the bottom.
+        paddingBottom: '8px',
       },
       title: { fontSize: '20px', fontWeight: 600, marginBottom: '4px' },
       subtitle: {
@@ -114,6 +147,31 @@ window.__ModuleLoader__.load({
         fontSize: '12px',
         color: 'var(--dsw-alias-label-caption)',
       },
+      track: {
+        height: '6px',
+        borderRadius: '3px',
+        background: 'var(--dsw-alias-border-secondary, rgba(128,128,128,.25))',
+        overflow: 'hidden',
+        marginTop: '10px',
+      },
+      fill: {
+        height: '100%',
+        background: 'var(--dsw-alias-accent-fill, #3b82f6)',
+        transition: 'width 240ms linear',
+      },
+      badge: (tone) => ({
+        display: 'inline-flex',
+        alignItems: 'center',
+        height: '22px',
+        padding: '0 8px',
+        borderRadius: '6px',
+        fontSize: '12px',
+        fontFamily: 'inherit',
+        whiteSpace: 'nowrap',
+        color: tone === 'error'
+          ? 'var(--dsw-alias-label-error, #dc2626)'
+          : 'var(--dsw-alias-label-caption)',
+      }),
       // Popover cell: label left, value right, chevron at the end — the same
       // shape the host uses for 模型 and 推理等级.
       tierChip: {
@@ -399,8 +457,11 @@ window.__ModuleLoader__.load({
         h(Field, {
           label: '模型 + KV',
           value: plan.estimatedVramBytes === null ? null : gb(plan.estimatedVramBytes),
+          // The source is printed because the budget is no longer always a
+          // dedicated card: an AMD APU reports shared memory, and a CPU-only
+          // machine reports system RAM. Same number, very different meaning.
           hint: hardware?.vramMiB
-            ? `（显卡 ${(hardware.vramMiB / 1024).toFixed(0)} GB，另留 ${hardware.reserveMiB} MiB 给系统与计算缓冲区）`
+            ? `（${hardware.name ? `${hardware.name} · ` : ''}可用预算 ${(hardware.vramMiB / 1024).toFixed(1)} GB，来源 ${hardware.source}${hardware.backend ? ` / ${hardware.backend}` : ''}，另留 ${hardware.reserveMiB} MiB 给系统与计算缓冲区）`
             : null,
         }),
 
@@ -660,12 +721,12 @@ window.__ModuleLoader__.load({
           }, notice.text)
         : null
 
-      // A missing server path is a configuration problem, not a user error.
+      // A missing server path is a configuration problem, not a user error —
+      // and it is now something the Host has already searched for, so the
+      // message names every place it looked instead of blaming the setting.
       const serverWarning = status && !status.serverExeFound
         ? h('div', { style: { ...css.mono, marginBottom: '10px' } },
-            status.serverExe
-              ? `找不到 llama-server：${status.serverExe}（请在插件配置里改 serverExe）`
-              : '尚未配置 llama-server 路径（插件配置里的 serverExe），暂时无法启动模型。')
+            '找不到 llama-server。已查找：插件配置 serverExe、环境变量 LLAMA_SERVER、<模型目录>/bin/llama-server、PATH。')
         : null
 
       const browser = picking
@@ -723,6 +784,17 @@ window.__ModuleLoader__.load({
                 live
                   ? h('div', { style: { ...css.mono, marginTop: '4px' } },
                       `运行中 · ${live.endpoint}  (pid ${live.pid})`)
+                  : null,
+                // Why start would refuse, in the Host's own words. Without it
+                // the button was simply disabled and the reason lived in a log.
+                !live && status?.launchFailures?.[m.id]
+                  ? h('div', {
+                      style: {
+                        ...css.mono,
+                        marginTop: '4px',
+                        color: 'var(--dsw-alias-label-error, #dc2626)',
+                      },
+                    }, `无法自动生成启动参数：${status.launchFailures[m.id]}`)
                   : null,
               ),
               h('div', { style: { display: 'flex', gap: '8px', flex: 'none' } },
@@ -1034,12 +1106,443 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** The marketplace tab — intentionally a placeholder for now. */
+    /**
+     * One catalog row. Split out of MarketTab so the three states (running,
+     * downloaded, idle) can be rendered and checked on their own — the tab
+     * itself needs a live fetch to leave its loading state.
+     */
+    function MarketRow(props) {
+      const { entry, busy, rate, onDownload, onCancel } = props
+      const progress = entry.progress
+      const state = progress?.state
+      const total = progress?.total || entry.bytes
+      const received = progress?.received ?? 0
+      const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0
+
+      let action
+      if (state === 'running') {
+        action = h('button', { style: css.btn(false), onClick: () => onCancel(entry.alias) }, '取消')
+      } else if (entry.registered) {
+        action = h('span', { style: css.badge('muted') }, '已在列表')
+      } else if (entry.downloaded) {
+        action = h('span', { style: css.badge('muted') }, '已下载 · 未登记')
+      } else {
+        action = h('button', {
+          style: css.btn(true),
+          disabled: busy,
+          onClick: () => onDownload(entry.alias),
+        }, busy ? '提交中…' : '下载')
+      }
+
+      return h('div', { style: css.card },
+        h('div', { style: css.row },
+          h('div', { style: { minWidth: 0 } },
+            h('div', { style: { fontWeight: 500 } }, entry.alias),
+            h('div', { style: css.mono }, entry.repo + ' · ' + entry.file),
+            h('div', { style: { ...css.mono, marginTop: '2px' } },
+              (sizeText(entry.bytes) ?? '—')
+              // The catalog note often repeats the size ("2.3 GB · 推荐起步");
+              // the byte count above is authoritative, so strip the duplicate.
+              + (entry.note.replace(/^\s*[\d.]+\s*(GB|MB)\s*·?\s*/i, '').trim() || '')),
+          ),
+          action,
+        ),
+        state === 'running'
+          ? h('div', null,
+              h('div', { style: css.track }, h('div', { style: { ...css.fill, width: percent + '%' } })),
+              h('div', { style: { ...css.mono, marginTop: '6px' } },
+                (sizeText(received) ?? '0 MB') + ' / ' + (sizeText(total) ?? '—')
+                + ' · ' + percent + '%'
+                + (rate ? ' · ' + rate : '')
+                + (progress?.url ? ' · ' + progress.url.replace(/^https?:\/\//, '').slice(0, 40) : '')),
+            )
+          : null,
+        state === 'error' && progress?.error
+          ? h('div', { style: { ...css.mono, marginTop: '8px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, progress.error)
+          : null,
+        state === 'cancelled'
+          ? h('div', { style: { ...css.mono, marginTop: '8px' } }, '已取消（再次下载会从断点续传）')
+          : null,
+      )
+    }
+
+    /**     * The marketplace tab: the same catalog install.sh offers, downloaded
+     * mirror-first (HF_ENDPOINT → hf-mirror → ModelScope → huggingface).
+     *
+     * The host starts the transfer and returns immediately; this tab polls
+     * `catalog` for progress so a 2.5 GB download never pins a request (or a
+     * disabled button) open.
+     */
     function MarketTab() {
-      return h('div', { style: css.empty },
-        h('div', { style: { marginBottom: '8px', fontWeight: 500 } }, '模型市场'),
-        h('div', null, '从镜像站检索并下载 GGUF 模型。'),
-        h('div', { style: { ...css.mono, marginTop: '12px' } }, '计划中 — 核心链路完成后接入'),
+      const [view, setView] = React.useState(null)
+      const [busy, setBusy] = React.useState(null)
+      const [notice, setNotice] = React.useState(null)
+      // alias -> { at, bytes }: the rate needs a previous sample, not a clock.
+      const samples = React.useRef(new Map())
+
+      const refresh = React.useCallback(() => {
+        void call({ op: 'catalog' }).then((r) => {
+          if (r.ok) setView(r)
+        })
+      }, [])
+
+      React.useEffect(() => {
+        refresh()
+      }, [refresh])
+
+      const entries = view?.entries ?? []
+      const jobs = view?.jobs ?? []
+      const running = entries.some((e) => e.progress?.state === 'running')
+        || jobs.some((job) => job.state === 'running')
+
+      React.useEffect(() => {
+        if (!running) return undefined
+        const timer = setInterval(refresh, 1500)
+        return () => clearInterval(timer)
+      }, [running, refresh])
+
+      /** Bytes per second for one running download, from the last two samples. */
+      const rateText = (entry) => {
+        const now = Date.now()
+        const previous = samples.current.get(entry.alias)
+        const received = entry.progress?.received ?? 0
+        samples.current.set(entry.alias, { at: now, bytes: received })
+        if (!previous) return null
+        const seconds = (now - previous.at) / 1000
+        const bytes = received - previous.bytes
+        if (seconds <= 0 || bytes <= 0) return null
+        return sizeText(bytes / seconds) + '/s'
+      }
+
+      const download = (alias) => {
+        setBusy(alias)
+        setNotice(null)
+        void call({ op: 'download', alias }).then((r) => {
+          setBusy(null)
+          if (!r.ok) setNotice({ kind: 'error', text: r.error })
+          refresh()
+        })
+      }
+
+      const cancel = (alias) => {
+        samples.current.delete(alias)
+        void call({ op: 'downloadCancel', alias }).then(() => refresh())
+      }
+
+      // ---- Hugging Face search: any GGUF repo, not just the built-in table --
+      const [query, setQuery] = React.useState('')
+      const [sort, setSort] = React.useState('downloads')
+      const [searching, setSearching] = React.useState(false)
+      const [results, setResults] = React.useState(null)
+      const [searchError, setSearchError] = React.useState(null)
+      const [openRepo, setOpenRepo] = React.useState(null)
+      const [files, setFiles] = React.useState(null)
+
+      const jobOf = (alias) => jobs.find((job) => job.alias === alias)
+
+      const runSearch = (text) => {
+        const value = String(text ?? query).trim()
+        setSearching(true)
+        setSearchError(null)
+        setOpenRepo(null)
+        setFiles(null)
+        void call({ op: 'hfSearch', query: value, sort, limit: 20 }).then((r) => {
+          setSearching(false)
+          if (!r.ok) {
+            setSearchError(r.error)
+            setResults([])
+            return
+          }
+          setResults(r.results ?? [])
+        })
+      }
+
+      const toggleRepo = (repo) => {
+        if (openRepo === repo) {
+          setOpenRepo(null)
+          setFiles(null)
+          return
+        }
+        setOpenRepo(repo)
+        setFiles({ loading: true, list: [] })
+        void call({ op: 'hfFiles', repo }).then((r) => {
+          if (!r.ok) {
+            setFiles({ error: r.error, list: [] })
+            return
+          }
+          setFiles(r)
+        })
+      }
+
+      const downloadFile = (repo, file, bytes) => {
+        const alias = repo + '/' + file
+        setBusy(alias)
+        setNotice(null)
+        void call({ op: 'downloadFile', repo, file, bytes }).then((r) => {
+          setBusy(null)
+          if (!r.ok) setNotice({ kind: 'error', text: r.error })
+          refresh()
+        })
+      }
+
+      const noticeBar = notice
+        ? h('div', {
+            style: {
+              marginTop: '12px',
+              fontSize: '13px',
+              color: notice.kind === 'error'
+                ? 'var(--dsw-alias-label-error, #dc2626)'
+                : 'var(--dsw-alias-label-caption)',
+            },
+          }, notice.text)
+        : null
+
+      /** One file inside an expanded repository, with its own progress. */
+      const fileRow = (repo, file, job) => {
+        const alias = repo + '/' + file.file
+        const isRunning = job?.state === 'running'
+        const total = job?.total || file.bytes
+        const received = job?.received ?? 0
+        const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0
+        const rate = isRunning ? rateText({ alias, progress: job }) : null
+        return h('div', {
+          key: file.file,
+          style: {
+            paddingTop: '8px',
+            marginTop: '8px',
+            borderTop: '1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,.15))',
+          },
+        },
+          h('div', { style: css.row },
+            h('div', { style: { minWidth: 0 } },
+              h('div', { style: css.mono }, file.file),
+              h('div', { style: css.mono }, sizeText(file.bytes) ?? '体积未知'),
+            ),
+            isRunning
+              ? h('button', { style: css.btn(false), onClick: () => cancel(alias) }, '取消')
+              : h('button', {
+                  style: css.btn(true),
+                  disabled: busy === alias,
+                  onClick: () => downloadFile(repo, file.file, file.bytes),
+                }, busy === alias ? '提交中…' : '下载'),
+          ),
+          isRunning
+            ? h('div', null,
+                h('div', { style: css.track }, h('div', { style: { ...css.fill, width: percent + '%' } })),
+                h('div', { style: { ...css.mono, marginTop: '6px' } },
+                  (sizeText(received) ?? '0 MB') + ' / ' + (sizeText(total) ?? '—')
+                  + ' · ' + percent + '%'
+                  + (rate ? ' · ' + rate : '')),
+              )
+            : null,
+          job?.state === 'error' && job.error
+            ? h('div', { style: { ...css.mono, marginTop: '6px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, job.error)
+            : null,
+        )
+      }
+
+      if (!view) {
+        return h('div', { style: css.empty }, '正在读取模型目录…')
+      }
+
+      return h('div', null,
+        h('div', { style: { ...css.mono, marginBottom: '12px' } },
+          '下载到 ' + view.modelsDir,
+          h('br'),
+          '镜像顺序：' + view.mirrors.map((url) => {
+            try { return new URL(url).host } catch { return url }
+          }).join(' → '),
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', marginBottom: '8px' } },
+          h('input', {
+            value: query,
+            placeholder: '搜索 Hugging Face 上的 GGUF 仓库，例如 qwen3 coder 14b',
+            onChange: (event) => setQuery(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Enter') runSearch(event.currentTarget.value)
+            },
+            style: {
+              ...css.tierInput, width: 'auto', height: '32px', flex: '1 1 auto', fontSize: '13px',
+            },
+          }),
+          h('select', {
+            value: sort,
+            onChange: (event) => setSort(event.target.value),
+            style: { ...css.tierInput, width: 'auto', height: '32px', fontSize: '13px' },
+          },
+            h('option', { value: 'downloads' }, '下载最多'),
+            h('option', { value: 'likes' }, '点赞最多'),
+            h('option', { value: 'lastModified' }, '最近更新'),
+          ),
+          h('button', {
+            style: css.btn(true),
+            disabled: searching,
+            onClick: () => runSearch(),
+          }, searching ? '搜索中…' : '搜索'),
+        ),
+        searchError
+          ? h('div', {
+              style: { ...css.mono, color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '12px' },
+            }, searchError)
+          : null,
+        results === null
+          ? h('div', { style: { ...css.mono, marginBottom: '20px' } },
+              '可以展开仓库看全部 .gguf 文件，挑一个量化版本单独下载。')
+          : results.length === 0
+            ? h('div', { style: { ...css.mono, marginBottom: '20px' } }, '没有匹配的 GGUF 仓库。')
+            : h('div', { style: { marginBottom: '20px' } },
+                ...results.map((item) => {
+                  const open = openRepo === item.repo
+                  const list = open ? (files?.files ?? []) : []
+                  return h('div', { key: item.repo, style: css.card },
+                    h('button', {
+                      style: {
+                        ...css.row, background: 'transparent', border: 'none', padding: 0,
+                        width: '100%', cursor: 'pointer', color: 'inherit', fontFamily: 'inherit',
+                        textAlign: 'left',
+                      },
+                      onClick: () => toggleRepo(item.repo),
+                    },
+                      h('div', { style: { minWidth: 0 } },
+                        h('div', { style: { fontWeight: 500 } }, item.repo),
+                        h('div', { style: css.mono },
+                          '↓ ' + compactCount(item.downloads) + ' · ♥ ' + compactCount(item.likes)
+                          + (item.pipeline ? ' · ' + item.pipeline : '')),
+                      ),
+                      h('span', { style: css.mono }, open ? '▾' : '▸'),
+                    ),
+                    open
+                      ? files?.loading
+                        ? h('div', { style: { ...css.mono, marginTop: '10px' } }, '正在读取文件…')
+                        : files?.error
+                          ? h('div', { style: { ...css.mono, marginTop: '10px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, files.error)
+                          : list.length === 0
+                            ? h('div', { style: { ...css.mono, marginTop: '10px' } }, '这个仓库里没有 .gguf 文件')
+                            : h('div', null, ...list.map((file) => fileRow(item.repo, file, jobOf(item.repo + '/' + file.file))))
+                      : null,
+                  )
+                }),
+              ),
+        h('div', { style: { ...css.mono, marginBottom: '8px', marginTop: '4px' } }, '内置目录（离线可选）'),
+        ...entries.map((entry) =>
+          h(MarketRow, {
+            key: entry.alias,
+            entry,
+            busy: busy === entry.alias,
+            rate: entry.progress?.state === 'running' ? rateText(entry) : null,
+            onDownload: download,
+            onCancel: cancel,
+          }),
+        ),
+        noticeBar,
+      )
+    }
+
+    /**
+     * Relay tab: point the plugin at any OpenAI-compatible endpoint and let the
+     * Host write the provider row. Both the config write and the credential
+     * write go through DSH services, so the new models appear in the picker
+     * without a restart.
+     */
+    function RelayTab() {
+      const [url, setUrl] = React.useState('')
+      const [id, setId] = React.useState('devlain42')
+      const [key, setKey] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [result, setResult] = React.useState(null)
+
+      React.useEffect(() => {
+        let alive = true
+        void call({ op: 'status' }).then((next) => {
+          if (!alive || !next?.relayUrl) return
+          // Prefill only: whatever the user already typed wins.
+          setUrl((current) => current || next.relayUrl)
+        })
+        return () => { alive = false }
+      }, [])
+
+      const submit = () => {
+        if (busy) return
+        setBusy(true)
+        setResult(null)
+        void call({ op: 'connect', url, id, key }).then((next) => {
+          setBusy(false)
+          setResult(next)
+          if (next?.ok) setKey('')
+        })
+      }
+
+      const inputStyle = { ...css.tierInput, width: 'auto', height: '32px', fontSize: '13px' }
+      const field = (label, input, hint) =>
+        h('div', { style: { marginBottom: '10px' } },
+          h('div', { style: { ...css.mono, marginBottom: '4px' } }, label),
+          input,
+          hint ? h('div', { style: { ...css.mono, marginTop: '4px', marginBottom: 0 } }, hint) : null,
+        )
+
+      const verifyLine = !result?.ok ? null : result.verified
+        ? h('div', { style: { color: 'var(--dsw-alias-label-success, #16a34a)', marginBottom: '6px' } },
+            `验证通过：${result.verified.model} → “${result.verified.reply}”（${result.verified.ms} ms${result.verified.tokens ? `，${result.verified.tokens} tokens` : ''}）`,
+          )
+        : result.verifyError
+          ? h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '6px' } },
+              `模型表已写入，但验证失败：${result.verifyError}`,
+            )
+          : null
+
+      const keptLine = !result?.ok || !result.keptFields?.length ? null
+        : h('div', { style: { ...css.mono, marginBottom: '4px' } },
+            `保留了旧配置里的 ${result.keptFields.join('、')}`,
+          )
+
+      const outcome = !result ? null : result.ok
+        ? h('div', { style: { marginTop: '12px' } },
+            h('div', { style: { color: 'var(--dsw-alias-label-success, #16a34a)', marginBottom: '6px' } },
+              `已接入 ${result.models} 个模型（端点列出 ${result.total} 条，跳过 ${result.dropped} 条非对话模型）`,
+            ),
+            verifyLine,
+            keptLine,
+            h('div', { style: { ...css.mono, marginBottom: 0 } },
+              `供应商 ${result.id} · ${result.baseURL}`,
+              h('br'),
+              `密钥变量 ${result.keyEnv}${result.keyStored ? '（已写入凭据库）' : '（未填写，沿用已有凭据）'}`,
+              h('br'),
+              '模型菜单里已经可以选了，不需要重启。',
+            ),
+          )
+        : h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginTop: '12px' } },
+            String(result.error ?? '接入失败'),
+          )
+
+      return h('div', null,
+        h('div', { style: { ...css.mono, marginBottom: '12px' } },
+          '把一个 OpenAI 兼容端点写成供应商：读它的 /models，过滤非对话模型，写入 llm-pi-ai，保存密钥，再打一次真实对话确认能用。',
+        ),
+        field('地址', h('input', {
+          value: url,
+          placeholder: 'https://dev.lain42.top/relay/v1',
+          onChange: (event) => setUrl(event.target.value),
+          onKeyDown: (event) => { if (event.key === 'Enter') submit() },
+          style: inputStyle,
+        }), '不带 /v1 也可以，插件会补上。'),
+        field('供应商 id', h('input', {
+          value: id,
+          placeholder: 'devlain42',
+          onChange: (event) => setId(event.target.value),
+          style: inputStyle,
+        }), '写进配置的键名；密钥变量自动取 <ID>_API_KEY。'),
+        field('密钥', h('input', {
+          value: key,
+          type: 'password',
+          placeholder: '留空则沿用凭据库里已有的 <ID>_API_KEY',
+          onChange: (event) => setKey(event.target.value),
+          onKeyDown: (event) => { if (event.key === 'Enter') submit() },
+          style: inputStyle,
+        }), '只写进凭据库，配置文件里只出现变量名。'),
+        h('button', { style: css.btn(true), disabled: busy, onClick: submit },
+          busy ? '正在接入…' : '接入',
+        ),
+        outcome,
       )
     }
 
@@ -1048,7 +1551,7 @@ window.__ModuleLoader__.load({
       const [tab, setTab] = React.useState('installed')
       return h('div', { style: css.page },
         h('div', { style: css.title }, '本地模型'),
-        h('div', { style: css.subtitle }, '管理本地模型：添加、选择、启动。'),
+        h('div', { style: css.subtitle }, '管理本地模型：在市场里下载，或用「添加」选一个已有文件；也可以在「中转站」里接入云端接口。'),
         h('div', { style: css.tabs },
           h('button', {
             style: css.tab(tab === 'installed'),
@@ -1058,8 +1561,14 @@ window.__ModuleLoader__.load({
             style: css.tab(tab === 'market'),
             onClick: () => setTab('market'),
           }, '市场'),
+          h('button', {
+            style: css.tab(tab === 'relay'),
+            onClick: () => setTab('relay'),
+          }, '中转站'),
         ),
-        tab === 'installed' ? h(InstalledTab) : h(MarketTab),
+        h('div', { style: css.body },
+          tab === 'relay' ? h(RelayTab) : tab === 'installed' ? h(InstalledTab) : h(MarketTab),
+        ),
       )
     }
 

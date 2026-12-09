@@ -1,16 +1,21 @@
 /**
  * dsh-local-models — Host half.
  *
- * Skeleton stage: model list, file browsing, and the process-control surface
- * exist; GGUF parsing and the recommendation engine return placeholders.
- * See docs/DETAIL.md for what is and is not implemented.
+ * Fork of Ainxin-1/dsh-local-models (MIT). Every surface described in
+ * docs/DETAIL.md is implemented: GGUF metadata, the budget engine, llama-server
+ * process control, automatic provider registration and the web panel.
+ *
+ * Local additions (see docs/FORK.md): vendor-agnostic budget detection (NVIDIA,
+ * AMD discrete and AMD integrated parts), a configurable backend / device /
+ * extra argv, binary auto-discovery, and a CPU-only fallback.
  */
 
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { readdir, stat } from 'node:fs/promises'
-import { homedir, networkInterfaces } from 'node:os'
-import { randomBytes } from 'node:crypto'
-import { basename, dirname, extname, join } from 'node:path'
+import { readFile, readdir, rename, stat, unlink } from 'node:fs/promises'
+import { Readable } from 'node:stream'
+import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { basename, delimiter, dirname, extname, join } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { connect } from 'node:net'
 import { get as httpGet } from 'node:http'
@@ -25,9 +30,30 @@ export const inject = ['webServer']
 const DEFAULTS = {
   modelsDir: 'local-models',
   portStart: 8200,
-  // Path to llama-server. Empty means "not configured yet"; start reports it
-  // rather than guessing a location.
+  // Path to llama-server. Empty means "search for it": the plugin then looks at
+  // $LLAMA_SERVER, <modelsDir>/bin/llama-server and every PATH entry, so a
+  // system-wide install needs no configuration at all.
   serverExe: '',
+  // Backend hint. `auto` lets llama-server pick whatever the binary was built
+  // with; `cpu` forces zero offloaded layers, which is the only way to run on a
+  // machine with no supported accelerator.
+  backend: 'auto',
+  // Passed through as `--device` when set (e.g. 'Vulkan0' or 'Vulkan0,Vulkan1').
+  device: '',
+  // Overrides the computed layer count. null keeps the recommendation.
+  gpuLayers: null,
+  // Manual budget in MiB, for cards or drivers the probes cannot read. 0 keeps
+  // whatever was detected.
+  vramOverrideMiB: 0,
+  // Extra argv tokens, one per entry (no shell splitting). Useful for a backend
+  // flag this plugin does not model, e.g. '-fa' or '--no-mmap'.
+  extraArgs: [],
+  // Hugging Face access token, only needed for gated or private repositories.
+  // $HF_TOKEN / $HUGGING_FACE_HUB_TOKEN are read when this is empty.
+  hfToken: '',
+  // Default relay for the panel's one-click provider setup. Empty disables the
+  // prefill but the field stays usable.
+  relayUrl: 'https://dev.lain42.top/relay/v1',
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -42,6 +68,109 @@ const DEFAULTS = {
 /** Extensions offered in the browser and accepted by `add`. */
 const MODEL_EXTENSIONS = ['.gguf']
 
+/**
+ * Ids that a chat-completions endpoint lists but that no chat turn can use:
+ * embeddings, rerankers, speech, and image/video generators. A relay publishes
+ * all of them from the same catalogue, so the picker has to drop them by name.
+ */
+const NON_CHAT_MODEL = /embed|rerank|tts|asr|whisper|sdxl|flux|lyria|bge|clip|cosyvoice|sensevoice|image|audio|video/i
+
+/**
+ * Downloadable models, mirror-first.
+ *
+ * `bytes` is the published `x-linked-size`: a finished `.part` is verified
+ * against it instead of trusted, and a mismatch keeps the partial file so the
+ * next attempt resumes. The table is the same one install.sh offers, so the
+ * panel and the installer never disagree.
+ */
+const CATALOG = `
+qwen3-0.6b|unsloth/Qwen3-0.6B-GGUF|Qwen3-0.6B-Q4_K_M.gguf|396705472|0.4 GB · 最快，用于验证链路
+qwen3-1.7b|unsloth/Qwen3-1.7B-GGUF|Qwen3-1.7B-Q4_K_M.gguf|1107409472|1.1 GB · 通用小模型
+qwen3-4b|unsloth/Qwen3-4B-GGUF|Qwen3-4B-Q4_K_M.gguf|2497281312|2.5 GB · 推荐起步
+qwen3-8b|unsloth/Qwen3-8B-GGUF|Qwen3-8B-Q4_K_M.gguf|5027784512|5.0 GB · 8 GB 内存可跑
+qwen3-14b|unsloth/Qwen3-14B-GGUF|Qwen3-14B-Q4_K_M.gguf|9001753984|9.0 GB · 需 16 GB 内存
+qwen3-32b|unsloth/Qwen3-32B-GGUF|Qwen3-32B-Q4_K_M.gguf|19762150048|19.8 GB · 需 32 GB 内存
+qwen3-30b-a3b|unsloth/Qwen3-30B-A3B-GGUF|Qwen3-30B-A3B-Q4_K_M.gguf|18556686912|18.6 GB · MoE，激活 3B
+qwen2.5-0.5b|Qwen/Qwen2.5-0.5B-Instruct-GGUF|qwen2.5-0.5b-instruct-q4_k_m.gguf|491400032|0.5 GB
+qwen2.5-1.5b|Qwen/Qwen2.5-1.5B-Instruct-GGUF|qwen2.5-1.5b-instruct-q4_k_m.gguf|1117320736|1.1 GB
+qwen2.5-3b|Qwen/Qwen2.5-3B-Instruct-GGUF|qwen2.5-3b-instruct-q4_k_m.gguf|2104932768|2.1 GB
+qwen2.5-7b|bartowski/Qwen2.5-7B-Instruct-GGUF|Qwen2.5-7B-Instruct-Q4_K_M.gguf|4683074240|4.7 GB
+qwen2.5-coder-1.5b|bartowski/Qwen2.5-Coder-1.5B-Instruct-GGUF|Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf|986048800|1.0 GB · 写代码
+qwen2.5-coder-7b|Qwen/Qwen2.5-Coder-7B-Instruct-GGUF|qwen2.5-coder-7b-instruct-q4_k_m.gguf|4683073536|4.7 GB · 写代码
+qwen2.5-coder-14b|bartowski/Qwen2.5-Coder-14B-Instruct-GGUF|Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf|8988111072|9.0 GB · 写代码
+deepseek-r1-qwen-1.5b|bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF|DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf|1117320800|1.1 GB · 带推理
+deepseek-r1-qwen-7b|bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF|DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf|4683073504|4.7 GB · 带推理
+deepseek-r1-0528-qwen3-8b|unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF|DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf|5027785216|5.0 GB · 带推理
+llama-3.2-1b|bartowski/Llama-3.2-1B-Instruct-GGUF|Llama-3.2-1B-Instruct-Q4_K_M.gguf|807694464|0.8 GB
+llama-3.2-3b|bartowski/Llama-3.2-3B-Instruct-GGUF|Llama-3.2-3B-Instruct-Q4_K_M.gguf|2019377696|2.0 GB
+gemma-2-2b|bartowski/gemma-2-2b-it-GGUF|gemma-2-2b-it-Q4_K_M.gguf|1708582752|1.7 GB
+gemma-3-4b|unsloth/gemma-3-4b-it-GGUF|gemma-3-4b-it-Q4_K_M.gguf|2489894016|2.5 GB · 多模态
+phi-4-mini|bartowski/microsoft_Phi-4-mini-instruct-GGUF|microsoft_Phi-4-mini-instruct-Q4_K_M.gguf|2491874688|2.5 GB
+mistral-7b-v0.3|bartowski/Mistral-7B-Instruct-v0.3-GGUF|Mistral-7B-Instruct-v0.3-Q4_K_M.gguf|4372812000|4.4 GB
+`.trim().split('\n').map((line) => {
+  const [alias, repo, file, bytes, note] = line.split('|')
+  return { alias, repo, file, bytes: Number(bytes), note }
+})
+
+/**
+ * Candidate URLs for one model, in the order they are tried.
+ *
+ * `HF_ENDPOINT` wins when set, then the two China mirrors, then upstream. The
+ * mirrors serve identical bytes; ModelScope uses `/resolve/master/` while the
+ * Hugging Face protocol uses `/resolve/main/`.
+ */
+function mirrorUrls(repo, file) {
+  const urls = []
+  const endpoint = (process.env.HF_ENDPOINT ?? '').trim().replace(/\/+$/, '')
+  if (endpoint) urls.push(`${endpoint}/${repo}/resolve/main/${file}`)
+  urls.push(`https://hf-mirror.com/${repo}/resolve/main/${file}`)
+  urls.push(`https://modelscope.cn/models/${repo}/resolve/master/${file}`)
+  urls.push(`https://huggingface.co/${repo}/resolve/main/${file}`)
+  return [...new Set(urls)]
+}
+
+/**
+ * Bases for the Hugging Face **API** (browse/search), mirror-first.
+ *
+ * The mirrors proxy /api as well as /resolve, so the same search works from a
+ * network that cannot reach huggingface.co. Order matches mirrorUrls().
+ */
+function hfApiBases() {
+  const bases = []
+  const endpoint = (process.env.HF_ENDPOINT ?? '').trim().replace(/\/+$/, '')
+  if (endpoint) bases.push(endpoint)
+  bases.push('https://hf-mirror.com', 'https://huggingface.co')
+  return [...new Set(bases)]
+}
+
+/** Authorization header for gated repos, empty when no token is configured. */
+function hfAuthHeader(cfg) {
+  const token = (cfg.hfToken || process.env.HF_TOKEN || process.env.HUGGING_FACE_HUB_TOKEN || '').trim()
+  return token ? { authorization: `Bearer ${token}` } : {}
+}
+
+/** GET one API path from the first base that answers. Throws a readable error. */
+async function hfApiGet(cfg, path, timeoutMs = 20000) {
+  let lastError = ''
+  for (const base of hfApiBases()) {
+    try {
+      const res = await fetch(base + path, {
+        headers: { accept: 'application/json', ...hfAuthHeader(cfg) },
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(`Hugging Face 返回 ${res.status}：该仓库需要访问令牌，请在插件配置里填 hfToken（或设置环境变量 HF_TOKEN）`)
+      }
+      if (res.status === 404) throw new Error('Hugging Face 返回 404：找不到该仓库')
+      if (!res.ok) throw new Error(`Hugging Face 返回 HTTP ${res.status}`)
+      return await res.json()
+    } catch (error) {
+      lastError = String(error?.message ?? error)
+    }
+  }
+  throw new Error(lastError || 'Hugging Face API 请求失败')
+}
+
 /** Read a JSON file, returning `fallback` when it is absent or unreadable. */
 function readJson(path, fallback) {
   try {
@@ -52,8 +181,8 @@ function readJson(path, fallback) {
 }
 
 /** Write JSON with a trailing newline so diffs stay readable. */
-function writeJson(path, value) {
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+function writeJson(path, value, mode = 0o644) {
+  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode })
 }
 
 /** Read a request body as UTF-8 text, bounded. */
@@ -137,6 +266,9 @@ function allowOwnerRequest(req) {
  */
 const RESERVE_MIB = 700
 
+/** KV cache element types llama-server accepts. */
+const KV_TYPES = ['f16', 'q8_0', 'q4_0']
+
 /** Every drive letter that exists, for the browser's root listing. */
 async function listDrives() {
   const letters = 'CDEFGHIJKLMNOPQRSTUVWXYZAB'.split('')
@@ -176,9 +308,17 @@ function probePort(port, host = '127.0.0.1', timeoutMs = 700) {
   })
 }
 
-/** First free port at or above `start`, scanning a bounded range. */
-async function findFreePort(start) {
+/**
+ * First free port at or above `start`, scanning a bounded range.
+ *
+ * `taken` holds ports already promised to other models. A port probes as free
+ * while its model is stopped, so without this every model added in one session
+ * received the same port — and the model picker then pointed every entry at
+ * whichever model happened to be running.
+ */
+async function findFreePort(start, taken = null) {
   for (let port = start; port < start + 100; port += 1) {
+    if (taken?.has(port)) continue
     if (!(await probePort(port))) return port
   }
   return null
@@ -213,23 +353,173 @@ async function waitReady(port, timeoutMs) {
 /**
  * Read the GPU's total memory in MiB.
  *
- * Only NVIDIA is probed: this machine's toolchain is CUDA, and pretending to
- * know an AMD or Apple budget would produce a confidently wrong recommendation.
- * A missing value means the caller must ask rather than guess.
+ * Three sources are probed, most trustworthy first:
+ *   1. nvidia-smi — a dedicated pool, total plus free;
+ *   2. amd-smi / rocm-smi — a discrete card reports VRAM, an integrated part
+ *      reports a small carve-out plus a large GTT window backed by system RAM,
+ *      so its budget is `carve-out + GTT` capped by what the kernel can still
+ *      hand out;
+ *   3. the kernel itself — no accelerator, which is still a usable budget for
+ *      CPU inference.
+ *
+ * The figure is a budget (bytes the model may occupy), not the size of the
+ * card, and `source` travels with it so the panel can say where the number came
+ * from instead of presenting a guess as a measurement.
  */
-async function detectVramMiB() {
+async function runQuiet(cmd, args, timeoutMs = 8000) {
   try {
-    const { stdout } = await execFileAsync(
-      'nvidia-smi',
-      ['--query-gpu=memory.total', '--format=csv,noheader,nounits'],
-      { timeout: 8000, windowsHide: true },
-    )
-    const first = String(stdout).trim().split('\n')[0]
-    const value = Number.parseInt(first, 10)
-    return Number.isFinite(value) && value > 0 ? value : null
+    const { stdout } = await execFileAsync(cmd, args, { timeout: timeoutMs, windowsHide: true })
+    return String(stdout ?? '')
+  } catch {
+    return ''
+  }
+}
+
+/** Total and available system RAM in MiB, from /proc/meminfo or os. */
+async function systemBudgetMiB() {
+  const totalMiB = Math.round(totalmem() / 1024 ** 2)
+  try {
+    const text = await readFile('/proc/meminfo', 'utf8')
+    const available = /^MemAvailable:\s+(\d+) kB/m.exec(text)
+    if (available) {
+      // 0.85: leave the desktop and the model's own compute buffers room; a
+      // budget taken to the last MiB ends in swap thrash, not a faster answer.
+      return { totalMiB, freeMiB: Math.round((Number(available[1]) / 1024) * 0.85) }
+    }
+  } catch {
+    /* not Linux, or unreadable */
+  }
+  return { totalMiB, freeMiB: Math.round(Math.max(0, freemem() / 1024 ** 2) * 0.85) }
+}
+
+/** First `(B)` figure on the line carrying `label`, or null. */
+function pickBytes(text, label) {
+  const line = text.split('\n').find((row) => row.includes(label))
+  if (!line) return null
+  const match = /\(B\):\s*(\d+)/.exec(line)
+  return match ? Number.parseInt(match[1], 10) : null
+}
+
+/** AMD budget through rocm-smi; null when no AMD tooling answers. */
+async function detectAmdBudget() {
+  const vramText = await runQuiet('rocm-smi', ['--showmeminfo', 'vram'])
+  const gttText = await runQuiet('rocm-smi', ['--showmeminfo', 'gtt'])
+  if (!vramText && !gttText) return null
+  const dedicated = (pickBytes(vramText, 'VRAM Total Memory') ?? 0)
+    - (pickBytes(vramText, 'VRAM Total Used Memory') ?? 0)
+  const shared = (pickBytes(gttText, 'GTT Total Memory') ?? 0)
+    - (pickBytes(gttText, 'GTT Total Used Memory') ?? 0)
+  if (dedicated <= 0 && shared <= 0) return null
+  const productText = await runQuiet('rocm-smi', ['--showproductname'])
+  const model = /Card model:\s*(.+)/.exec(productText)?.[1]?.trim()
+  const system = await systemBudgetMiB()
+  // On an integrated part the carve-out is a token 512 MiB and the real pool is
+  // GTT, which is the same RAM the kernel hands out — so the smaller of the two
+  // is the honest figure. Promising the sum would double-count.
+  const budgetMiB = Math.min(Math.round((dedicated + shared) / 1024 ** 2), system.freeMiB)
+  if (budgetMiB <= 0) return null
+  return {
+    vramMiB: budgetMiB,
+    freeMiB: budgetMiB,
+    source: 'rocm-smi',
+    name: model ?? 'AMD GPU',
+    backend: shared > dedicated ? 'vulkan' : 'rocm',
+  }
+}
+
+/** Everything the budget engine needs to know about this machine. */
+async function detectHardware() {
+  const nvidia = await runQuiet('nvidia-smi', [
+    '--query-gpu=name,memory.total,memory.free',
+    '--format=csv,noheader,nounits',
+  ])
+  if (nvidia.trim()) {
+    const [name, total, free] = nvidia.trim().split('\n')[0].split(',').map((s) => s.trim())
+    const totalMiB = Number.parseInt(total, 10)
+    if (Number.isFinite(totalMiB) && totalMiB > 0) {
+      const freeMiB = Number.parseInt(free, 10)
+      return {
+        vramMiB: totalMiB,
+        freeMiB: Number.isFinite(freeMiB) ? freeMiB : null,
+        source: 'nvidia-smi',
+        name: name || 'NVIDIA GPU',
+        backend: 'cuda',
+      }
+    }
+  }
+  const amd = await detectAmdBudget()
+  if (amd) return amd
+  const system = await systemBudgetMiB()
+  return {
+    vramMiB: system.freeMiB,
+    freeMiB: system.freeMiB,
+    source: 'system-ram',
+    name: 'CPU',
+    backend: 'cpu',
+  }
+}
+
+/** Budget in MiB, kept for callers that only need the number. */
+async function detectVramMiB() {
+  const hardware = await detectHardware()
+  return hardware?.vramMiB ?? null
+}
+
+/**
+ * Command line of one live pid, or null when it cannot be read.
+ *
+ * Used to prove a surviving process is ours before killing it. Null is a
+ * distinct answer from "not ours": without a command line there is no evidence
+ * either way, so the caller must leave the process and its record intact.
+ */
+async function readCmdline(pid) {
+  try {
+    if (process.platform === 'linux') {
+      const raw = await readFile(`/proc/${pid}/cmdline`, 'utf8')
+      const text = raw.split('\0').join(' ').trim()
+      return text || null
+    }
+    if (process.platform === 'win32') {
+      const { stdout } = await execFileAsync(
+        'powershell',
+        ['-NoProfile', '-Command',
+         `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+        { timeout: 8000, windowsHide: true },
+      )
+      return String(stdout).trim() || null
+    }
+    const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'command='], { timeout: 8000 })
+    return String(stdout).trim() || null
   } catch {
     return null
   }
+}
+
+/**
+ * Find llama-server: the configured path, then $LLAMA_SERVER, then the managed
+ * `bin` directory beside the model store, then every PATH entry.
+ *
+ * A machine-wide install therefore needs no configuration at all, which is the
+ * difference between a plugin that works on first launch and one that fails
+ * with "找不到 llama-server". Null means genuinely absent.
+ */
+function resolveServerExe(cfg, storeDir) {
+  const exe = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'
+  const candidates = []
+  if (cfg.serverExe) candidates.push(cfg.serverExe)
+  if (process.env.LLAMA_SERVER) candidates.push(process.env.LLAMA_SERVER)
+  candidates.push(join(storeDir, 'bin', exe))
+  for (const dir of String(process.env.PATH ?? '').split(delimiter)) {
+    if (dir) candidates.push(join(dir, exe))
+  }
+  for (const candidate of candidates) {
+    try {
+      if (existsSync(candidate)) return candidate
+    } catch {
+      /* an unreadable PATH entry is not an error */
+    }
+  }
+  return null
 }
 
 /** True when the path names a file this plugin will accept. */
@@ -251,7 +541,219 @@ export function apply(ctx, config = {}) {
   const load = () => readJson(storeFile, { models: [], currentId: null })
   const save = (state) => {
     mkdirSync(storeDir, { recursive: true })
-    writeJson(storeFile, state)
+    // 0600: the store holds per-model LAN API keys, and the default 0644 made
+    // them world-readable on a shared machine.
+    writeJson(storeFile, state, 0o600)
+  }
+
+  // ---- model downloads ------------------------------------------------
+
+  /**
+   * Live downloads, keyed by alias.
+   *
+   * The HTTP request returns at once and the panel polls `catalog` for
+   * progress: a 2.5 GB model must not hold an open request open for minutes.
+   * A failed attempt leaves its `.part` in place so the next one resumes.
+   */
+  const downloads = new Map()
+
+  /** Stream one URL into `part`, resuming from whatever is already there. */
+  const fetchInto = async (url, part, entry, job) => {
+    let offset = 0
+    if (existsSync(part)) offset = (await stat(part)).size
+    if (entry.bytes > 0 && offset > entry.bytes) {
+      // A truncated or foreign file: start over rather than append garbage.
+      await unlink(part).catch(() => {})
+      offset = 0
+    }
+
+    const headers = offset > 0 ? { range: `bytes=${offset}-` } : {}
+    const res = await fetch(url, { headers, redirect: 'follow', signal: job.controller.signal })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    // 206 means the range was honoured; 200 with a Range header means the
+    // server ignored it and is resending from byte zero.
+    const append = offset > 0 && res.status === 206
+    if (!append) offset = 0
+
+    job.received = offset
+    const sink = createWriteStream(part, { flags: append ? 'a' : 'w' })
+    try {
+      for await (const chunk of Readable.fromWeb(res.body)) {
+        job.received += chunk.length
+        if (!sink.write(chunk)) await new Promise((resolve) => sink.once('drain', resolve))
+      }
+    } finally {
+      await new Promise((resolve, reject) => sink.end((error) => (error ? reject(error) : resolve())))
+    }
+  }
+
+  /**
+   * Download one model file, then register it.
+   *
+   * `entry` is a catalog row or an arbitrary Hugging Face file:
+   * `{ alias, repo, file, bytes }`. `bytes` may be 0 when the API publishes no
+   * size for that file (repos built from a script often omit it), in which case
+   * the length check is skipped rather than guessed.
+   */
+  const downloadEntry = (entry) => {
+    if (!entry?.repo || !entry?.file) return { ok: false, error: '缺少仓库或文件名' }
+    const alias = entry.alias ?? `${entry.repo}/${entry.file}`
+    const live = downloads.get(alias)
+    if (live && live.state === 'running') return { ok: true, already: true }
+
+    const name = basename(entry.file)
+    const target = join(storeDir, name)
+    if (existsSync(target)) return { ok: false, error: '这个模型已经下载过了' }
+
+    const job = {
+      alias,
+      file: name,
+      total: entry.bytes ?? 0,
+      received: 0,
+      state: 'running',
+      error: '',
+      url: '',
+      controller: new AbortController(),
+    }
+    downloads.set(alias, job)
+    mkdirSync(storeDir, { recursive: true })
+
+    // Detached from the request that started it; progress lives in `downloads`.
+    void (async () => {
+      const part = `${target}.part`
+      let lastError = ''
+      try {
+        for (const url of mirrorUrls(entry.repo, entry.file)) {
+          job.url = url
+          try {
+            await fetchInto(url, part, entry, job)
+            if (entry.bytes > 0) {
+              const size = (await stat(part)).size
+              if (size !== entry.bytes) {
+                throw new Error(`体积不符：期望 ${entry.bytes}，实得 ${size}`)
+              }
+            }
+            await rename(part, target)
+            job.state = 'done'
+            job.received = entry.bytes || job.received
+            // Registering reuses `add`, so a downloaded model gets the same
+            // port allocation, launch derivation and provider row as a
+            // hand-picked file.
+            const added = await dispatch({ op: 'add', path: target })
+            job.registered = Boolean(added?.ok)
+            if (!added?.ok) job.error = added?.error ?? '登记失败'
+            return
+          } catch (error) {
+            if (job.controller.signal.aborted) {
+              job.state = 'cancelled'
+              job.error = '已取消'
+              return
+            }
+            lastError = String(error?.message ?? error)
+          }
+        }
+        job.state = 'error'
+        job.error = lastError || '所有镜像都失败了'
+      } catch (error) {
+        job.state = 'error'
+        job.error = String(error?.message ?? error)
+      }
+    })()
+
+    return { ok: true, file: name, total: job.total }
+  }
+
+  /** Download one built-in catalog alias. */
+  const downloadModel = (alias) => {
+    const entry = CATALOG.find((item) => item.alias === alias)
+    if (!entry) return { ok: false, error: `未知模型：${alias}` }
+    return downloadEntry(entry)
+  }
+
+  /** Search Hugging Face for GGUF repositories (mirror-first). */
+  const hfSearch = async (args) => {
+    const query = String(args.query ?? '').trim()
+    const limit = Math.min(Math.max(Number(args.limit) || 20, 1), 50)
+    const sorts = ['downloads', 'likes', 'lastModified', 'trendingScore']
+    const sort = sorts.includes(args.sort) ? args.sort : 'downloads'
+    const params = new URLSearchParams({ limit: String(limit), sort, direction: '-1', filter: 'gguf' })
+    if (query) params.set('search', query)
+    if (args.author) params.set('author', String(args.author))
+    const payload = await hfApiGet(cfg, `/api/models?${params.toString()}`)
+    const results = (Array.isArray(payload) ? payload : []).map((item) => ({
+      repo: item.id,
+      downloads: item.downloads ?? 0,
+      likes: item.likes ?? 0,
+      pipeline: item.pipeline_tag ?? '',
+      updated: item.lastModified ?? '',
+    }))
+    return { ok: true, query, sort, results }
+  }
+
+  /** GGUF files inside one repository, with the byte size the API reports. */
+  const hfFiles = async (args) => {
+    const repo = String(args.repo ?? '').trim()
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return { ok: false, error: '仓库格式应为 owner/name' }
+    const data = await hfApiGet(cfg, `/api/models/${repo}?blobs=true`)
+    const files = (data.siblings ?? [])
+      .filter((sibling) => /\.gguf$/i.test(sibling.rfilename ?? ''))
+      .map((sibling) => ({ file: sibling.rfilename, bytes: sibling.size ?? 0 }))
+      .sort((a, b) => a.file.localeCompare(b.file))
+    return {
+      ok: true,
+      repo: data.id ?? repo,
+      gated: Boolean(data.gated) || data.gated === 'auto' || data.gated === 'manual',
+      isPrivate: Boolean(data.private),
+      files,
+    }
+  }
+
+  /** Catalog with per-entry download state, plus the mirror order in use. */
+  const catalogView = async () => {
+    const onDisk = new Set()
+    try {
+      for (const name of await readdir(storeDir)) onDisk.add(name)
+    } catch {
+      // A missing store directory simply means nothing is downloaded yet.
+    }
+    const state = load()
+    const registered = new Set(state.models.map((m) => basename(m.path)))
+    return {
+      ok: true,
+      modelsDir: storeDir,
+      mirrors: mirrorUrls('OWNER/REPO', 'FILE'),
+      entries: CATALOG.map((entry) => {
+        const live = downloads.get(entry.alias)
+        return {
+          alias: entry.alias,
+          repo: entry.repo,
+          file: entry.file,
+          bytes: entry.bytes,
+          note: entry.note,
+          downloaded: onDisk.has(entry.file),
+          registered: registered.has(entry.file),
+          progress: live
+            ? {
+                state: live.state,
+                received: live.received,
+                total: live.total,
+                error: live.error,
+                url: live.url,
+              }
+            : null,
+        }
+      }),
+      // Arbitrary Hugging Face downloads are not catalog rows, so their live
+      // state is reported separately and the client joins on the alias.
+      jobs: [...downloads.values()].map((job) => ({
+        alias: job.alias,
+        state: job.state,
+        received: job.received,
+        total: job.total,
+        error: job.error,
+        url: job.url,
+      })),
+    }
   }
 
   // ---- process control ------------------------------------------------
@@ -259,13 +761,25 @@ export function apply(ctx, config = {}) {
   /** Live children keyed by model id. Only these may be killed. */
   const running = new Map()
 
+  /** Why the last launch-parameter derivation failed, per model id. */
+  const launchFailures = new Map()
+
   /** Launch configuration for one model: derived once, then remembered. */
   const launchParams = async (model, force = false) => {
     if (model.launch && !force) return model.launch
     const info = await readGguf(model.path)
-    if (info.error) return null
-    const vramMiB = await detectVramMiB()
-    if (!vramMiB) return null
+    if (info.error) {
+      launchFailures.set(model.id, info.error)
+      return null
+    }
+    const hardware = await detectHardware()
+    // A configured budget wins: on some drivers the probe is simply wrong, and
+    // the user is the only one who knows what the card can hold.
+    const vramMiB = cfg.vramOverrideMiB > 0 ? cfg.vramOverrideMiB : hardware?.vramMiB
+    if (!vramMiB) {
+      launchFailures.set(model.id, '探测不到可用的显存或内存预算')
+      return null
+    }
 
     // A vision projector only joins the launch when its width matches, so a
     // mismatched file in the same folder cannot silently corrupt output.
@@ -290,11 +804,31 @@ export function apply(ctx, config = {}) {
       reserveMiB: Math.min(RESERVE_MIB, Math.round(vramMiB * 0.2)),
       extraBytes: projectorBytes,
     })
-    if (!plan.fitsEntirely || !plan.contextSize) return null
+    if (!plan.fitsEntirely || !plan.contextSize) {
+      launchFailures.set(model.id, (plan.warnings ?? []).join(' '))
+      return null
+    }
+
+    // Every value below reaches argv verbatim. A missing one produced
+    // `--ctx-size undefined`, which llama-server reported as a parse error far
+    // from the cause, so the values are validated here instead of trusted.
+    const contextSize = Number(model.contextSize ?? plan.contextSize)
+    const kvType = KV_TYPES.includes(plan.kvType) ? plan.kvType : 'f16'
+    const requestedLayers = Number.isInteger(cfg.gpuLayers)
+      ? cfg.gpuLayers
+      : (cfg.backend === 'cpu' ? 0 : plan.gpuLayers)
+    const gpuLayers = Number.isInteger(requestedLayers) && requestedLayers >= 0
+      ? requestedLayers
+      : info.layerCount
+    if (!Number.isInteger(contextSize) || contextSize < 512) {
+      launchFailures.set(model.id, '上下文大小缺失或过小，无法启动')
+      return null
+    }
+    launchFailures.delete(model.id)
     return {
-      contextSize: model.contextSize ?? plan.contextSize,
-      kvType: plan.kvType,
-      gpuLayers: plan.gpuLayers,
+      contextSize,
+      kvType,
+      gpuLayers,
       mmproj,
       // Tiers are computed once and stored on the record: the client polls the
       // model list every few seconds and must not re-read a 6 GB header.
@@ -336,7 +870,26 @@ export function apply(ctx, config = {}) {
     ]
     // llama-server validates the Authorization header itself, so this is real
     // access control rather than a client-side convention.
-    if (lan && apiKey) argv.push('--api-key', apiKey)
+    //
+    // The key goes into a 0600 file, not argv: any local user can read
+    // /proc/<pid>/cmdline, and `ps` must never print a credential.
+    if (lan && apiKey) {
+      try {
+        const keyFile = join(storeDir, `server-${model.id}.keys`)
+        writeFileSync(keyFile, `${apiKey}\n`, { encoding: 'utf8', mode: 0o600 })
+        argv.push('--api-key-file', keyFile)
+      } catch {
+        argv.push('--api-key', apiKey)
+      }
+    }
+    // Device pinning and escape hatches for backends this plugin does not
+    // model; empty entries are skipped so the default argv stays minimal.
+    if (typeof cfg.device === 'string' && cfg.device.trim()) {
+      argv.push('--device', cfg.device.trim())
+    }
+    for (const extra of Array.isArray(cfg.extraArgs) ? cfg.extraArgs : []) {
+      if (typeof extra === 'string' && extra.trim()) argv.push(extra.trim())
+    }
     if (launch.mmproj && existsSync(launch.mmproj)) argv.push('--mmproj', launch.mmproj)
     // The effort levels only nudge the model with a sentence of prompt text it
     // is free to ignore; this flag is the one hard switch. It lives on the
@@ -355,9 +908,24 @@ export function apply(ctx, config = {}) {
     try {
       if (process.platform === 'win32') {
         spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-      } else {
+        return
+      }
+      // The child is spawned detached, so it leads its own process group: kill
+      // the group, not just the leader. llama-server keeps worker threads and
+      // child helpers that otherwise survive and hold the port open.
+      try {
+        process.kill(-pid, 'SIGTERM')
+      } catch {
         process.kill(pid, 'SIGTERM')
       }
+      const hard = setTimeout(() => {
+        try {
+          process.kill(-pid, 'SIGKILL')
+        } catch {
+          /* gone already */
+        }
+      }, 5000)
+      hard.unref?.()
     } catch {
       /* already gone */
     }
@@ -418,28 +986,31 @@ export function apply(ctx, config = {}) {
         alive = false
       }
       if (alive) {
-        // Verify it is ours before touching it.
-        try {
-          const { stdout } = await execFileAsync(
-            'powershell',
-            ['-NoProfile', '-Command',
-             `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
-            { timeout: 8000, windowsHide: true },
-          )
-          const commandLine = String(stdout)
-          const ours = commandLine.includes('llama-server') && commandLine.includes(model.path)
-          if (ours) {
-            killTree(pid)
-          } else {
-            // Not ours: forget the record rather than leaving a wrong pid.
-            delete model.runtime
-            continue
+        // Verify it is ours before touching it. Reading the command line used
+        // to be a powershell-only call, so on Linux every orphan stayed alive
+        // while its record was deleted — the process then held the port with
+        // nothing left to find it by.
+        const commandLine = await readCmdline(pid)
+        if (commandLine === null) {
+          // No evidence either way: keep the record so the next attempt can
+          // still find this process. Deleting it would orphan it for good.
+          continue
+        }
+        if (!commandLine.includes('llama-server') || !commandLine.includes(model.path)) {
+          // Not ours: forget the record rather than leaving a wrong pid.
+          delete model.runtime
+          continue
+        }
+        killTree(pid)
+        // Wait for the port to be free instead of asking once with a 1 ms
+        // budget, which only ever proved the answer was unknowable.
+        if (port) {
+          for (let i = 0; i < 20; i += 1) {
+            if (await probePort(port)) break
+            await new Promise((resolve) => setTimeout(resolve, 250))
           }
-        } catch {
-          /* cannot inspect: leave it alone */
         }
       }
-      if (port) await waitReady(port, 1).catch(() => false)
       delete model.runtime
       // The model stays registered with its own port: on the next start it will
       // listen there again, so the picker entry remains valid.
@@ -454,8 +1025,12 @@ export function apply(ctx, config = {}) {
     if (running.has(id)) {
       return { ok: true, message: '已经在运行', port: running.get(id).port }
     }
-    if (!existsSync(cfg.serverExe)) {
-      return { ok: false, error: `找不到 llama-server：${cfg.serverExe}` }
+    const serverExe = resolveServerExe(cfg, storeDir)
+    if (!serverExe) {
+      return {
+        ok: false,
+        error: '找不到 llama-server：请设置 serverExe、环境变量 LLAMA_SERVER，或把二进制放到 <模型目录>/bin/llama-server',
+      }
     }
     if (!existsSync(model.path)) {
       return { ok: false, error: '模型文件不存在，可能已被移动' }
@@ -533,7 +1108,7 @@ export function apply(ctx, config = {}) {
       stdio = ['ignore', 'ignore', 'ignore']
     }
 
-    const proc = spawn(cfg.serverExe, buildArgv(model, launch, port), {
+    const proc = spawn(serverExe, buildArgv(model, launch, port), {
       detached: true,
       windowsHide: true,
       stdio,
@@ -712,6 +1287,196 @@ export function apply(ctx, config = {}) {
 
 
   // ---- provider registration -----------------------------------------
+
+  // ---- relay / provider onboarding ------------------------------------
+
+  /**
+   * Normalize an endpoint root so both `https://host/relay` and
+   * `https://host/relay/` reach `https://host/relay/v1`.
+   */
+  const endpointBase = (raw) => {
+    let text = String(raw ?? '').trim()
+    if (!text) throw new Error('请填写中转站地址，例如 https://dev.lain42.top/relay/v1')
+    if (!/^https?:\/\//i.test(text)) text = `https://${text}`
+    text = text.replace(/\/+$/, '')
+    if (!/\/v1$/i.test(text)) text += '/v1'
+    return text
+  }
+
+  /**
+   * Provider ids address credential records, so they follow the record
+   * grammar: lowercase and hyphen-separated.
+   */
+  const providerIdOf = (raw) => {
+    const id = String(raw ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+    if (!id) throw new Error('供应商 id 不能为空，示例：devlain42')
+    return id
+  }
+
+  /** Read the endpoint's model catalogue. Public relays answer without a key. */
+  const fetchEndpointModels = async (base, key, timeoutMs = 20000) => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const response = await fetch(`${base}/models`, {
+        headers: { accept: 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
+        signal: controller.signal,
+      })
+      const text = await response.text()
+      if (!response.ok) {
+        const hint = response.status === 401 || response.status === 403
+          ? '（这个端点需要密钥，请在「密钥」里填写，或先写进凭据库）'
+          : ` ${text.slice(0, 120)}`
+        throw new Error(`拉取模型清单失败：HTTP ${response.status}${hint}`)
+      }
+      let body
+      try {
+        body = JSON.parse(text)
+      } catch {
+        throw new Error(`拉取模型清单失败：${base}/models 返回的不是 JSON（这个地址不是 OpenAI 兼容端点？）`)
+      }
+      const list = Array.isArray(body) ? body : body?.data
+      if (!Array.isArray(list)) throw new Error('模型清单里没有 data 数组')
+      return list.map((item) => String(item?.id ?? '').trim()).filter(Boolean)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /**
+   * One short chat turn against the endpoint, so "connected" means "answered",
+   * not "the model list parsed". Throws on any non-2xx or empty reply.
+   */
+  const verifyEndpoint = async (base, key, model, timeoutMs = 30000) => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const started = Date.now()
+    try {
+      const response = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${key}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: '只回复两个字：在线' }],
+          // Reasoning models spend the whole budget on thinking and then answer
+          // nothing, which the relay reports as "neither text nor tool calls".
+          // 64 leaves room for the thinking block plus a short reply.
+          max_tokens: 64,
+          stream: false,
+        }),
+        signal: controller.signal,
+      })
+      const text = await response.text()
+      if (!response.ok) throw new Error(`HTTP ${response.status} ${text.slice(0, 120)}`)
+      const body = JSON.parse(text)
+      const message = body?.choices?.[0]?.message ?? {}
+      const reply = String(message.content ?? '').trim()
+        || String(message.reasoning_content ?? message.reasoning ?? '').trim()
+        || (message.tool_calls?.length ? '(tool call)' : '')
+      if (!reply) throw new Error('返回内容为空')
+      return { model, reply: reply.slice(0, 40), ms: Date.now() - started, tokens: body?.usage?.total_tokens ?? null }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /**
+   * Turn any OpenAI-compatible endpoint into a provider row, live.
+   *
+   * The config editor applies the write to the running profile, and the
+   * credential service notifies `llm-pi-ai`, so the models show up in the
+   * picker without restarting DSH. The key is written to the credential store
+   * under `<ID>_API_KEY` and only that name lands in the config file.
+   */
+  const connectProvider = async (args) => {
+    const editor = ctx.get('configEditor')
+    if (!editor) return { ok: false, error: '这个 profile 没有配置编辑器，无法接入供应商' }
+    const target = editor.entries().find((entry) => entry.options?.id === 'llm-pi-ai')
+    if (!target) return { ok: false, error: '找不到 llm-pi-ai 配置行，无法接入供应商' }
+
+    const base = endpointBase(args.url || cfg.relayUrl)
+    const id = providerIdOf(args.id || 'relay')
+    const keyEnv = `${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
+    const credentials = ctx.get('credentials')
+    const typed = String(args.key ?? '').trim()
+
+    if (typed) {
+      if (!credentials) return { ok: false, error: '这个 profile 没有凭据服务，无法保存密钥' }
+      try {
+        await credentials.set(keyEnv, typed)
+      } catch (error) {
+        return { ok: false, error: `写入凭据库失败：${String(error?.message ?? error)}` }
+      }
+    }
+    // resolve() may hand back the secret directly or a descriptor wrapping it.
+    const resolved = credentials?.resolve ? await credentials.resolve(keyEnv) : undefined
+    const stored = typed || (typeof resolved === 'string' ? resolved : resolved?.value) || ''
+
+    const all = await fetchEndpointModels(base, stored)
+    const chat = all.filter((model) => !NON_CHAT_MODEL.test(model))
+    const max = Number(args.max) || 0
+    const picked = max > 0 ? chat.slice(0, max) : chat
+    if (!picked.length) return { ok: false, error: `${base} 上没有可用的对话模型` }
+    const models = picked.map((model) => ({ id: model, name: model }))
+
+    // Replace the identity fields but keep whatever else the row carries:
+    // retryPolicy, headers, compat and context defaults are usually hand-tuned,
+    // and a model-list refresh has no business deleting them.
+    const previous = editor.entries()
+      .find((entry) => entry.options?.id === 'llm-pi-ai')?.value?.providers?.[id] ?? {}
+    const row = {
+      ...previous,
+      displayName: String(args.name || id),
+      apiKeyEnv: keyEnv,
+      api: 'openai-completions',
+      baseURL: base,
+      models,
+    }
+    const kept = Object.keys(previous).filter((name) => !['displayName', 'apiKeyEnv', 'api', 'baseURL', 'models'].includes(name))
+
+    await editor.edit(target, (current) => ({
+      ...(current ?? {}),
+      providers: {
+        ...(current?.providers ?? {}),
+        [id]: row,
+      },
+    }))
+
+    // Verify after the write: a failing chat means the row exists but cannot
+    // answer, which is exactly what the caller needs to know.
+    let verified = null
+    const verifyErrors = []
+    if (args.verify !== false && stored) {
+      // A relay fronts many upstreams and any single one can be down; try a few
+      // before calling the whole endpoint broken.
+      for (const candidate of models.slice(0, 4)) {
+        try {
+          verified = await verifyEndpoint(base, stored, candidate.id)
+          break
+        } catch (error) {
+          verifyErrors.push(`${candidate.id}: ${String(error?.message ?? error).slice(0, 80)}`)
+        }
+      }
+    }
+    const verifyError = verified ? '' : verifyErrors.join('; ')
+
+    return {
+      ok: true,
+      id,
+      baseURL: base,
+      keyEnv,
+      keyStored: Boolean(stored),
+      models: models.length,
+      total: all.length,
+      dropped: all.length - chat.length,
+      keptFields: kept,
+      verified,
+      verifyError,
+    }
+  }
 
   /**
    * Write this model into `llm-pi-ai` so it appears in DSH's model picker.
@@ -1060,6 +1825,45 @@ export function apply(ctx, config = {}) {
 
   const dispatch = async ({ op, ...args }) => {
     switch (op) {
+      // ---- downloadable catalog (mirror-first) ----
+      case 'catalog':
+        return catalogView()
+
+      case 'download':
+        if (typeof args.alias !== 'string' || !args.alias) {
+          return { ok: false, error: 'alias required' }
+        }
+        return downloadModel(args.alias)
+
+      case 'connect':
+        return connectProvider(args)
+
+      case 'hfSearch':
+        return hfSearch(args)
+
+      case 'hfFiles':
+        return hfFiles(args)
+
+      case 'downloadFile':
+        if (typeof args.repo !== 'string' || typeof args.file !== 'string') {
+          return { ok: false, error: 'repo and file required' }
+        }
+        return downloadEntry({
+          alias: `${args.repo}/${args.file}`,
+          repo: args.repo,
+          file: args.file,
+          bytes: Number(args.bytes) || 0,
+        })
+
+      case 'downloadCancel': {
+        const job = downloads.get(args.alias)
+        if (!job || job.state !== 'running') return { ok: true, idle: true }
+        job.state = 'cancelled'
+        job.error = '已取消'
+        job.controller.abort()
+        return { ok: true }
+      }
+
       // ---- model list ----
       case 'list': {
         const state = load()
@@ -1105,9 +1909,15 @@ export function apply(ctx, config = {}) {
           }
         }
 
-        const vramMiB = await detectVramMiB()
+        const detected = await detectHardware()
+        // The same override the launcher honours: a preview that ignored it
+        // would recommend against what `start` actually does.
+        const vramMiB = cfg.vramOverrideMiB > 0 ? cfg.vramOverrideMiB : detected?.vramMiB
         const hardware = {
           vramMiB,
+          source: detected?.source ?? 'unknown',
+          name: detected?.name ?? '',
+          backend: detected?.backend ?? 'cpu',
           // Desktop compositing and other apps keep a slice; a flat reserve is
           // more honest than pretending the whole card is available.
           reserveMiB: vramMiB ? Math.min(RESERVE_MIB, Math.round(vramMiB * 0.2)) : 0,
@@ -1130,7 +1940,7 @@ export function apply(ctx, config = {}) {
           : {
               contextSize: null, kvType: null, gpuLayers: null,
               estimatedVramBytes: null, fitsEntirely: null, tiers: [],
-              warnings: ['没有探测到 NVIDIA 显卡，无法估算显存预算。'],
+              warnings: ['探测不到可用的显存或内存预算，无法给出推荐参数；可在配置里用 vramOverrideMiB 手动指定。'],
             }
 
         // Only mention the projector when it actually costs something. Naming a
@@ -1159,7 +1969,7 @@ export function apply(ctx, config = {}) {
           info,
           plan,
           companions,
-          hardware: { vramMiB, reserveMiB: hardware.reserveMiB },
+          hardware,
           // Re-picking an installed file must not offer to add it twice.
           alreadyAdded: state.models.find((m) => m.path === args.path)?.id ?? null,
         }
@@ -1197,10 +2007,13 @@ export function apply(ctx, config = {}) {
           }
         }
 
-        const id = `m_${Date.now().toString(36)}`
+        // randomUUID, not a timestamp: two adds in the same millisecond used to
+        // produce the same id, and the second silently overwrote the first.
+        const id = `m_${randomUUID()}`
         // A dedicated port from the start: the registered endpoint must not move
         // when the model is stopped and started again.
-        const port = await findFreePort(cfg.portStart)
+        const taken = new Set(state.models.map((m) => m.port).filter(Boolean))
+        const port = await findFreePort(cfg.portStart, taken)
         if (port === null) return { ok: false, error: '找不到可用端口' }
 
         const model = {
@@ -1497,6 +2310,8 @@ export function apply(ctx, config = {}) {
         pruneRunning()
         const snapshot = runningSnapshot()
         const state = load()
+        const hardware = await detectHardware()
+        const resolvedExe = resolveServerExe(cfg, storeDir)
         // Addresses another machine could reach, for the card to print once LAN
         // access is on. Loopback and link-local entries are not useful there.
         const lanAddresses = []
@@ -1515,8 +2330,17 @@ export function apply(ctx, config = {}) {
           stale: state.models
             .filter((m) => m.runtime && !running.has(m.id))
             .map((m) => ({ id: m.id, pid: m.runtime.pid, port: m.runtime.port })),
-          serverExe: cfg.serverExe,
-          serverExeFound: existsSync(cfg.serverExe),
+          // The resolved path, not the configured one: the panel decides whether
+          // a model can be started from this, and an empty serverExe is a valid
+          // configuration when the binary sits on PATH.
+          serverExe: resolvedExe ?? '',
+          serverExeFound: Boolean(resolvedExe),
+          hardware,
+          // Why the last launch-parameter derivation failed, per model. Without
+          // it the panel could only say "cannot start" and never why.
+          launchFailures: Object.fromEntries(launchFailures),
+          // Prefill for the panel's relay tab, so the address lives in one place.
+          relayUrl: cfg.relayUrl,
           lanAddresses,
           // Keys are shown once, on generation. The card needs to know whether
           // one exists, not what it is.
@@ -1564,7 +2388,8 @@ export function apply(ctx, config = {}) {
       let changed = false
       for (const model of state.models) {
         if (!model.port) {
-          const port = await findFreePort(cfg.portStart)
+          const taken = new Set(state.models.map((m) => m.port).filter(Boolean))
+          const port = await findFreePort(cfg.portStart, taken)
           if (port === null) continue
           model.port = port
           changed = true

@@ -9,7 +9,21 @@
         # llama-server 可执行文件（必填）。
         # Windows 示例：'C:\llama.cpp\llama-server.exe'
         # macOS / Linux 示例：'/usr/local/bin/llama-server'
+        # llama-server 可执行文件。留空则自动查找：
+        #   1. 配置里的 serverExe  2. 环境变量 LLAMA_SERVER
+        #   3. <模型目录>/bin/llama-server  4. PATH
         serverExe: ''
+        # 后端偏好：auto 由 llama-server 自行选择（CUDA / Vulkan / ROCm / Metal）；
+        # cpu 强制 0 层卸载，没有受支持加速器时的唯一可用模式。
+        backend: auto
+        # 传给 --device，例如 'Vulkan0' 或 'Vulkan0,Vulkan1'；留空不传。
+        device: ''
+        # 覆盖推荐层数；null 表示按预算计算。
+        gpuLayers: null
+        # 手动预算（MiB），用于探测不到的卡；0 表示用探测值。
+        vramOverrideMiB: 0
+        # 额外 argv，每项一个 token（不做 shell 拆分）。
+        extraArgs: []
         threads: 8
         startupTimeoutMs: 180000
         # 是否自动挂载同目录的视觉投影器（mmproj）。
