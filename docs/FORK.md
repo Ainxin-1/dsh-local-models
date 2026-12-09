@@ -143,20 +143,20 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 
 ### 接入中转站：一条命令写 provider
 
-- 目标不是「支持某个中转站」，而是「任意 OpenAI 兼容端点」：`tools/connect-relay.mjs` 只认 `GET /v1/models` 这一条约定，默认值指向 `https://dev.lain42.top/relay/v1`。
+- 目标不是「支持某个中转站」，而是「任意 OpenAI 兼容端点」：`tools/connect-relay.mjs` 只认 `GET /v1/models` 这一条约定，地址由 `--url` 或 `RELAY_URL` 提供，不带任何默认端点。
 - 写 provider 靠缩进扫描而不是 YAML 解析：在 `^ {4}providers:` 下面找 `^ {6}<id>:` 到下一个缩进 ≤6 的行作块边界，命中就整段替换、没命中就插到 `providers:` 之后（跳过紧跟的注释行）。这样 profile 里 2000 行手写 YAML 的注释、顺序、`!!js` 表达式一条都不动。
 - 替换前先 `extractExtras()`：把旧块里除 `displayName/apiKeyEnv/api/baseURL/models` 之外的字段（`retryPolicy`、`headers`、`compat`）原样搬到新块 `models:` 之前，避免刷新模型表顺手把重试策略抹掉。
 - 模型清单默认做减法：`NON_CHAT = /embed|rerank|tts|asr|whisper|sdxl|flux|lyria|bge|clip|cosyvoice|sensevoice|image|audio|video/i`，实测 474 条里剔掉 85 条嵌入/重排/语音/生图条目，剩 389 条能真的对话；`--no-exclude` 可全量写入。
 - 密钥只写变量名：`apiKeyEnv` 默认 `<ID 大写>_API_KEY`，密钥按 `--key` → `--key-file` → 环境变量 → `~/.dsh/.credentials.yaml` 的 `refs` 顺序取；`--save-key` 用 python3 + PyYAML 往 `refs` 里补一条（保留 0600）。
 - `--api` 支持 `openai-completions` / `anthropic-messages` / `openai-responses`：relay 的 bundle 里同时出现 `/v1/chat/completions`、`/v1/messages`、`/v1/responses`，三种协议都能挂。
 - 写完 `--verify` 真打一次 `/chat/completions`，返回内容、tokens、耗时一起打印——配置写错时这一步先炸，不用等重启才发现。
-- 实测：`--id devlain42 --replace --verify --verify-model deepseek-v3.2` → 389 条模型写入 desktop profile，返回「在线」11 tokens / 3.73s；备份 `cordis.patch.yml.bak-relay-20261209T040652`。
+- 实测：`--id mine --replace --verify` → 模型表写入 desktop profile，`--verify` 返回「在线」；写前备份 `cordis.patch.yml.bak-relay-<时间戳>`。
 - 独立脚本的价值是「不依赖宿主」：能本地跑、能 `curl | node --input-type=module -` 一把跑完、能改手写字段。面板里的同类功能见下一节，两者共用同一套过滤与命名规则，但写入路径不同。
 
 ### 面板内的「中转站」标签：不用重启
 
 - 命令行版直接改 profile 文本，所以必须重启；面板版走宿主服务，写完立即生效：`configEditor.edit()` 改运行中的 `llm-pi-ai` 行，`credentials.set()` 写密钥，凭据服务随后 `notifyUpdated`，模型菜单当场刷新。
-- 只开一个 op：`connect`（payload `{url, id, key, max}`），宿主侧对应 `connectProvider`。地址规范化 `endpointBase()`：补 scheme、去尾斜杠、缺 `/v1` 就补——面板里写 `dev.lain42.top/relay` 也能连上。
+- 只开一个 op：`connect`（payload `{url, id, key, max}`），宿主侧对应 `connectProvider`。地址规范化 `endpointBase()`：补 scheme、去尾斜杠、缺 `/v1` 就补——面板里写 `api.example.com` 也能连上。
 - 供应商 id 走 `providerIdOf()`（小写、非字母数字转连字符）：id 同时是配置键名和密钥变量前缀，乱填会把凭据库写成 `FOO/BAR_API_KEY` 这种没人认得的名字。
 - 密钥处理与命令行版相反：面板里填了才写凭据库（`keyStored: true`），留空就沿用库里已有的 `<ID>_API_KEY`；端点公开时留空也能连，只是模型菜单里真正发请求时会 401。
 - 错误分三类给出人话：HTTP 非 2xx（401/403 额外提示「这个端点需要密钥」）、响应不是 JSON（「这个地址不是 OpenAI 兼容端点？」）、id 非法（给出示例）。

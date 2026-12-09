@@ -35,6 +35,8 @@
     "locale/*.json",
     "docs",
     "icon.svg",
+    "install.sh",
+    "tools",
     "README.md",
     "LICENSE"
   ],

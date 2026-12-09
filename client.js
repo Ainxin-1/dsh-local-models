@@ -1446,7 +1446,7 @@ window.__ModuleLoader__.load({
      */
     function RelayTab() {
       const [url, setUrl] = React.useState('')
-      const [id, setId] = React.useState('devlain42')
+      const [id, setId] = React.useState('myendpoint')
       const [key, setKey] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const [result, setResult] = React.useState(null)
@@ -1520,14 +1520,14 @@ window.__ModuleLoader__.load({
         ),
         field('地址', h('input', {
           value: url,
-          placeholder: 'https://dev.lain42.top/relay/v1',
+          placeholder: 'https://api.example.com/v1',
           onChange: (event) => setUrl(event.target.value),
           onKeyDown: (event) => { if (event.key === 'Enter') submit() },
           style: inputStyle,
         }), '不带 /v1 也可以，插件会补上。'),
         field('供应商 id', h('input', {
           value: id,
-          placeholder: 'devlain42',
+          placeholder: 'myendpoint',
           onChange: (event) => setId(event.target.value),
           style: inputStyle,
         }), '写进配置的键名；密钥变量自动取 <ID>_API_KEY。'),

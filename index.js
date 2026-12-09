@@ -53,7 +53,7 @@ const DEFAULTS = {
   hfToken: '',
   // Default relay for the panel's one-click provider setup. Empty disables the
   // prefill but the field stays usable.
-  relayUrl: 'https://dev.lain42.top/relay/v1',
+  relayUrl: '',
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -1296,7 +1296,7 @@ export function apply(ctx, config = {}) {
    */
   const endpointBase = (raw) => {
     let text = String(raw ?? '').trim()
-    if (!text) throw new Error('请填写中转站地址，例如 https://dev.lain42.top/relay/v1')
+    if (!text) throw new Error('请填写端点地址，例如 https://api.example.com/v1')
     if (!/^https?:\/\//i.test(text)) text = `https://${text}`
     text = text.replace(/\/+$/, '')
     if (!/\/v1$/i.test(text)) text += '/v1'
@@ -1309,7 +1309,7 @@ export function apply(ctx, config = {}) {
    */
   const providerIdOf = (raw) => {
     const id = String(raw ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
-    if (!id) throw new Error('供应商 id 不能为空，示例：devlain42')
+    if (!id) throw new Error('供应商 id 不能为空，示例：myendpoint')
     return id
   }
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // 一键把任意 OpenAI 兼容端点接入 DSH 的 llm-pi-ai providers。
-// 默认目标：https://dev.lain42.top/relay/v1（Lilyco AI Studio relay）。
+// 地址必须显式指定：--url https://<host>/v1，或设 RELAY_URL 环境变量。
 //
 // 用法：
 //   node tools/connect-relay.mjs --list
-//   node tools/connect-relay.mjs --id devlain42 --replace --verify
+//   node tools/connect-relay.mjs --url https://api.example.com/v1 --id mine --replace --verify
 //   node tools/connect-relay.mjs --url https://api.example.com/v1 --id mine --max 40
 //
 // 只改 profile 里 `- id: llm-pi-ai` 的 providers 段，其余内容原样保留；写前自动备份。
@@ -19,8 +19,8 @@ import { promisify } from 'node:util'
 const run = promisify(execFile)
 
 const DEFAULTS = {
-  url: 'https://dev.lain42.top/relay/v1',
-  id: 'devlain42',
+  url: process.env.RELAY_URL || '',
+  id: 'myendpoint',
   name: '',
   max: 0,
   filter: '',

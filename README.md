@@ -116,21 +116,21 @@ config:
 
 ## 接入云端供应商（中转站 / 任意 OpenAI 兼容端点）
 
-`tools/connect-relay.mjs` 把任何 OpenAI 兼容端点一次性写成 DSH 的 provider：模型清单从端点的 `/v1/models` 现拉，密钥从凭据库读，写完可选打一次真实对话验证。默认目标是 `https://dev.lain42.top/relay/v1`。
+`tools/connect-relay.mjs` 把任何 OpenAI 兼容端点一次性写成 DSH 的 provider：模型清单从端点的 `/v1/models` 现拉，密钥从凭据库读，写完可选打一次真实对话验证。**地址必须自己指定**，工具不带任何默认端点。
 
 ```bash
 # 仓库内直接用
-node tools/connect-relay.mjs --id devlain42 --replace --verify
+node tools/connect-relay.mjs --url https://api.example.com/v1 --id myendpoint --replace --verify
 
 # 或者一条命令，不落盘
-curl -fsSL https://raw.githubusercontent.com/lilyco-42/dsh-local-models/main/tools/connect-relay.mjs \
-  | node --input-type=module - --id devlain42 --replace --verify
+curl -fsSL https://raw.githubusercontent.com/Ainxin-1/dsh-local-models/main/tools/connect-relay.mjs \
+  | node --input-type=module - --url https://api.example.com/v1 --id myendpoint --replace --verify
 ```
 
 | 参数 | 作用 |
 |---|---|
-| `--url` | 端点根地址，写不写 `/v1` 都行（默认 `https://dev.lain42.top/relay/v1`） |
-| `--id` / `--name` | provider 键名与显示名（默认 `devlain42`） |
+| `--url` | 端点根地址，写不写 `/v1` 都行（**必填**，或设 `RELAY_URL`） |
+| `--id` / `--name` | provider 键名与显示名（默认 `myendpoint`） |
 | `--key-env` | 密钥环境变量名，默认 `<ID 大写>_API_KEY` |
 | `--key` / `--key-file` / `--save-key` | 直接给密钥、从文件读、或写进 `~/.dsh/.credentials.yaml` 的 `refs` |
 | `--max` / `--filter` / `--exclude` / `--no-exclude` | 截断或筛选模型；默认剔除嵌入、重排、TTS/ASR、生图生视频这类不能当对话模型用的条目 |
@@ -141,7 +141,7 @@ curl -fsSL https://raw.githubusercontent.com/lilyco-42/dsh-local-models/main/too
 | `--list` / `--dry-run` / `--remove` | 只列清单、只打印将写入的 YAML、删除该 provider |
 | `--profile` | 指定 profile 目录，默认 `~/.dsh/profiles/desktop` |
 
-实测（`dev.lain42.top/relay`，2026-12-09）：端点 474 条模型，剔除 85 条非对话条目后写入 389 条；`--verify --verify-model deepseek-v3.2` 返回「在线」，11 tokens / 3.7s。写前自动备份为 `cordis.patch.yml.bak-relay-<时间戳>`。
+写前自动备份为 `cordis.patch.yml.bak-relay-<时间戳>`。`--verify` 会挑前几个模型各打一次 `chat/completions`，任一返回内容即视为端点可用。
 
 写进去的东西长这样，DSH 只在插件加载时读配置，所以改完要重启客户端：
 
@@ -149,11 +149,11 @@ curl -fsSL https://raw.githubusercontent.com/lilyco-42/dsh-local-models/main/too
 - id: llm-pi-ai
   config:
     providers:
-      devlain42:
-        displayName: devlain42
-        apiKeyEnv: DEVLAIN42_API_KEY
+      myendpoint:
+        displayName: myendpoint
+        apiKeyEnv: MYENDPOINT_API_KEY
         api: openai-completions
-        baseURL: https://dev.lain42.top/relay/v1
+        baseURL: https://api.example.com/v1
         models:
           - id: deepseek-v4.1-flash
             name: deepseek-v4.1-flash
@@ -231,7 +231,7 @@ index.js                   Host：进程托管、GGUF 解析、推荐引擎、�
 client.js                  界面：面板、预检、模型弹窗内的行
 gguf.js                    GGUF 文件头解析（只读元数据，不碰张量）
 install.sh                 跨平台一键安装（llama-server + 插件 + 配置 + 模型）
-tools/connect-relay.mjs    把任意 OpenAI 兼容端点写成 provider（默认 dev.lain42.top/relay）
+tools/connect-relay.mjs    把任意 OpenAI 兼容端点写成 provider（地址必填）
 tools/bench.mjs            启动模型并测 prompt / 生成速度
 tools/goal-loop.mjs        goal 模式最小闭环（生成 → 校验 → 回灌）
 cordis.patch.yml           插件行与默认配置
