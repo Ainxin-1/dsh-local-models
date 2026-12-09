@@ -130,3 +130,14 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 续传与服务端一致：`.part` 存在就带 `Range: bytes=<已有字节>-`，只有 `206` 才 append，否则按覆盖重写——避免某些镜像忽略 Range 却回 200 把文件拼坏。
 - 体积校验沿用表里的字节数，不符就删掉半截文件并报「体积不符」，不会把坏文件登记成模型。
 - 下载完成后直接复用 `add` op 登记，所以下完立刻出现在「已安装」里，端口沿用设备终身固定规则。
+
+### 搜索 Hugging Face：不限内置表
+
+- 内置表只覆盖 23 个常用模型，其余靠搜索：新增 op `hfSearch`（`/api/models?limit&sort&direction=-1&filter=gguf&search=`）与 `hfFiles`（`/api/models/<repo>?blobs=true`，只留 `.gguf`，带 `size`）。
+- `sort` 白名单 `downloads|likes|lastModified|trendingScore`，`limit` 夹在 1..50；`hfFiles` 的 repo 必须匹配 `^[\w.-]+\/[\w.-]+$`，否则直接报「仓库格式应为 owner/name」，避免把任意字符串拼进 URL 路径。
+- API 请求走 `hfApiBases()`：`$HF_ENDPOINT` → `hf-mirror.com` → `huggingface.co`。镜像站通常只代理文件、不带 `/api`，所以搜索会在 404 后自动落回官方域名；**文件下载仍走原来的镜像顺序**，两件事分开。
+- 鉴权：`hfAuthHeader(cfg)` 只在配置了 `hfToken`（或 `$HF_TOKEN` / `$HUGGING_FACE_HUB_TOKEN`）时加 `authorization: Bearer …`；401/403 时返回的提示直接说「需要访问令牌」，不静默失败。
+- 任意文件下载复用 `downloadEntry({alias, repo, file, bytes})`：`bytes` 允许为 0（HF 上由脚本构建的仓库常常没有 size），此时跳过字节校验而不是猜；落盘位置仍是 `<模型目录>/<文件名>.gguf`，与目录下载同一套续传/换源/登记逻辑。
+- 进度复用 `catalog` 返回的 `jobs` 数组（非目录下载没有 `entries` 行可挂）：`{alias, state, received, total, error, url}`，client 用 `alias === repo + '/' + file` 对上单个文件行。
+- 面板侧：搜索框 + 排序下拉 + 结果行（`↓ 335.2k · ♥ 152 · text-generation`），点一行展开文件列表，每个文件独立的下载/取消/进度；内置目录移到下方，标题「内置目录（离线可选）」。
+- 交互测试放在工作区（`ui-market.mjs`，jsdom + react-dom/client 挂载真实 client bundle，stub fetch）：11 条断言覆盖搜索、展开、下载、进度渲染，因为插件本身不带 devDependencies，不把 jsdom 引进仓库。

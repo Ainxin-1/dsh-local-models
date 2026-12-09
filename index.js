@@ -48,6 +48,9 @@ const DEFAULTS = {
   // Extra argv tokens, one per entry (no shell splitting). Useful for a backend
   // flag this plugin does not model, e.g. '-fa' or '--no-mmap'.
   extraArgs: [],
+  // Hugging Face access token, only needed for gated or private repositories.
+  // $HF_TOKEN / $HUGGING_FACE_HUB_TOKEN are read when this is empty.
+  hfToken: '',
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -114,6 +117,48 @@ function mirrorUrls(repo, file) {
   urls.push(`https://modelscope.cn/models/${repo}/resolve/master/${file}`)
   urls.push(`https://huggingface.co/${repo}/resolve/main/${file}`)
   return [...new Set(urls)]
+}
+
+/**
+ * Bases for the Hugging Face **API** (browse/search), mirror-first.
+ *
+ * The mirrors proxy /api as well as /resolve, so the same search works from a
+ * network that cannot reach huggingface.co. Order matches mirrorUrls().
+ */
+function hfApiBases() {
+  const bases = []
+  const endpoint = (process.env.HF_ENDPOINT ?? '').trim().replace(/\/+$/, '')
+  if (endpoint) bases.push(endpoint)
+  bases.push('https://hf-mirror.com', 'https://huggingface.co')
+  return [...new Set(bases)]
+}
+
+/** Authorization header for gated repos, empty when no token is configured. */
+function hfAuthHeader(cfg) {
+  const token = (cfg.hfToken || process.env.HF_TOKEN || process.env.HUGGING_FACE_HUB_TOKEN || '').trim()
+  return token ? { authorization: `Bearer ${token}` } : {}
+}
+
+/** GET one API path from the first base that answers. Throws a readable error. */
+async function hfApiGet(cfg, path, timeoutMs = 20000) {
+  let lastError = ''
+  for (const base of hfApiBases()) {
+    try {
+      const res = await fetch(base + path, {
+        headers: { accept: 'application/json', ...hfAuthHeader(cfg) },
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(`Hugging Face 返回 ${res.status}：该仓库需要访问令牌，请在插件配置里填 hfToken（或设置环境变量 HF_TOKEN）`)
+      }
+      if (res.status === 404) throw new Error('Hugging Face 返回 404：找不到该仓库')
+      if (!res.ok) throw new Error(`Hugging Face 返回 HTTP ${res.status}`)
+      return await res.json()
+    } catch (error) {
+      lastError = String(error?.message ?? error)
+    }
+  }
+  throw new Error(lastError || 'Hugging Face API 请求失败')
 }
 
 /** Read a JSON file, returning `fallback` when it is absent or unreadable. */
@@ -532,20 +577,28 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  /** Download one catalog entry, then register it as a model. */
-  const downloadModel = (alias) => {
-    const entry = CATALOG.find((item) => item.alias === alias)
-    if (!entry) return { ok: false, error: `未知模型：${alias}` }
+  /**
+   * Download one model file, then register it.
+   *
+   * `entry` is a catalog row or an arbitrary Hugging Face file:
+   * `{ alias, repo, file, bytes }`. `bytes` may be 0 when the API publishes no
+   * size for that file (repos built from a script often omit it), in which case
+   * the length check is skipped rather than guessed.
+   */
+  const downloadEntry = (entry) => {
+    if (!entry?.repo || !entry?.file) return { ok: false, error: '缺少仓库或文件名' }
+    const alias = entry.alias ?? `${entry.repo}/${entry.file}`
     const live = downloads.get(alias)
     if (live && live.state === 'running') return { ok: true, already: true }
 
-    const target = join(storeDir, entry.file)
+    const name = basename(entry.file)
+    const target = join(storeDir, name)
     if (existsSync(target)) return { ok: false, error: '这个模型已经下载过了' }
 
     const job = {
       alias,
-      file: entry.file,
-      total: entry.bytes,
+      file: name,
+      total: entry.bytes ?? 0,
       received: 0,
       state: 'running',
       error: '',
@@ -597,7 +650,52 @@ export function apply(ctx, config = {}) {
       }
     })()
 
-    return { ok: true, file: entry.file, total: entry.bytes }
+    return { ok: true, file: name, total: job.total }
+  }
+
+  /** Download one built-in catalog alias. */
+  const downloadModel = (alias) => {
+    const entry = CATALOG.find((item) => item.alias === alias)
+    if (!entry) return { ok: false, error: `未知模型：${alias}` }
+    return downloadEntry(entry)
+  }
+
+  /** Search Hugging Face for GGUF repositories (mirror-first). */
+  const hfSearch = async (args) => {
+    const query = String(args.query ?? '').trim()
+    const limit = Math.min(Math.max(Number(args.limit) || 20, 1), 50)
+    const sorts = ['downloads', 'likes', 'lastModified', 'trendingScore']
+    const sort = sorts.includes(args.sort) ? args.sort : 'downloads'
+    const params = new URLSearchParams({ limit: String(limit), sort, direction: '-1', filter: 'gguf' })
+    if (query) params.set('search', query)
+    if (args.author) params.set('author', String(args.author))
+    const payload = await hfApiGet(cfg, `/api/models?${params.toString()}`)
+    const results = (Array.isArray(payload) ? payload : []).map((item) => ({
+      repo: item.id,
+      downloads: item.downloads ?? 0,
+      likes: item.likes ?? 0,
+      pipeline: item.pipeline_tag ?? '',
+      updated: item.lastModified ?? '',
+    }))
+    return { ok: true, query, sort, results }
+  }
+
+  /** GGUF files inside one repository, with the byte size the API reports. */
+  const hfFiles = async (args) => {
+    const repo = String(args.repo ?? '').trim()
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return { ok: false, error: '仓库格式应为 owner/name' }
+    const data = await hfApiGet(cfg, `/api/models/${repo}?blobs=true`)
+    const files = (data.siblings ?? [])
+      .filter((sibling) => /\.gguf$/i.test(sibling.rfilename ?? ''))
+      .map((sibling) => ({ file: sibling.rfilename, bytes: sibling.size ?? 0 }))
+      .sort((a, b) => a.file.localeCompare(b.file))
+    return {
+      ok: true,
+      repo: data.id ?? repo,
+      gated: Boolean(data.gated) || data.gated === 'auto' || data.gated === 'manual',
+      isPrivate: Boolean(data.private),
+      files,
+    }
   }
 
   /** Catalog with per-entry download state, plus the mirror order in use. */
@@ -635,6 +733,16 @@ export function apply(ctx, config = {}) {
             : null,
         }
       }),
+      // Arbitrary Hugging Face downloads are not catalog rows, so their live
+      // state is reported separately and the client joins on the alias.
+      jobs: [...downloads.values()].map((job) => ({
+        alias: job.alias,
+        state: job.state,
+        received: job.received,
+        total: job.total,
+        error: job.error,
+        url: job.url,
+      })),
     }
   }
 
@@ -1526,6 +1634,23 @@ export function apply(ctx, config = {}) {
           return { ok: false, error: 'alias required' }
         }
         return downloadModel(args.alias)
+
+      case 'hfSearch':
+        return hfSearch(args)
+
+      case 'hfFiles':
+        return hfFiles(args)
+
+      case 'downloadFile':
+        if (typeof args.repo !== 'string' || typeof args.file !== 'string') {
+          return { ok: false, error: 'repo and file required' }
+        }
+        return downloadEntry({
+          alias: `${args.repo}/${args.file}`,
+          repo: args.repo,
+          file: args.file,
+          bytes: Number(args.bytes) || 0,
+        })
 
       case 'downloadCancel': {
         const job = downloads.get(args.alias)
