@@ -43,12 +43,36 @@ window.__ModuleLoader__.load({
     // ---- styles -------------------------------------------------------
 
     const css = {
+      // The host gives a custom panel no scroll container of its own, so this
+      // root owns the height and the tab body below is the scroll area. Without
+      // it the 23-row market list is clipped at the viewport and there is
+      // nothing to drag.
       page: {
         padding: '24px 32px',
         maxWidth: '900px',
+        height: '100%',
+        // When the host renders this panel into an auto-height box, 100% is
+        // auto and nothing would scroll — the cap keeps the body bounded.
+        maxHeight: '100vh',
+        minHeight: 0,
+        boxSizing: 'border-box',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
         color: 'var(--dsw-alias-label-primary)',
         fontSize: '14px',
         lineHeight: '1.6',
+      },
+      body: {
+        flex: '1 1 auto',
+        minHeight: 0,
+        maxHeight: 'calc(100vh - 220px)',
+        overflowY: 'auto',
+        overflowX: 'hidden',
+        // Room for the scrollbar so rows do not shift under it.
+        paddingRight: '6px',
+        // Keep the last row off the panel edge when scrolled to the bottom.
+        paddingBottom: '8px',
       },
       title: { fontSize: '20px', fontWeight: 600, marginBottom: '4px' },
       subtitle: {
@@ -1107,7 +1131,10 @@ window.__ModuleLoader__.load({
             h('div', { style: { fontWeight: 500 } }, entry.alias),
             h('div', { style: css.mono }, entry.repo + ' · ' + entry.file),
             h('div', { style: { ...css.mono, marginTop: '2px' } },
-              (sizeText(entry.bytes) ?? '—') + ' · ' + entry.note),
+              (sizeText(entry.bytes) ?? '—')
+              // The catalog note often repeats the size ("2.3 GB · 推荐起步");
+              // the byte count above is authoritative, so strip the duplicate.
+              + (entry.note.replace(/^\s*[\d.]+\s*(GB|MB)\s*·?\s*/i, '').trim() || '')),
           ),
           action,
         ),
@@ -1245,7 +1272,9 @@ window.__ModuleLoader__.load({
             onClick: () => setTab('market'),
           }, '市场'),
         ),
-        tab === 'installed' ? h(InstalledTab) : h(MarketTab),
+        h('div', { style: css.body },
+          tab === 'installed' ? h(InstalledTab) : h(MarketTab),
+        ),
       )
     }
 
