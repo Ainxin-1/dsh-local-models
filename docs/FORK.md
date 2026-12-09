@@ -140,4 +140,15 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 任意文件下载复用 `downloadEntry({alias, repo, file, bytes})`：`bytes` 允许为 0（HF 上由脚本构建的仓库常常没有 size），此时跳过字节校验而不是猜；落盘位置仍是 `<模型目录>/<文件名>.gguf`，与目录下载同一套续传/换源/登记逻辑。
 - 进度复用 `catalog` 返回的 `jobs` 数组（非目录下载没有 `entries` 行可挂）：`{alias, state, received, total, error, url}`，client 用 `alias === repo + '/' + file` 对上单个文件行。
 - 面板侧：搜索框 + 排序下拉 + 结果行（`↓ 335.2k · ♥ 152 · text-generation`），点一行展开文件列表，每个文件独立的下载/取消/进度；内置目录移到下方，标题「内置目录（离线可选）」。
-- 交互测试放在工作区（`ui-market.mjs`，jsdom + react-dom/client 挂载真实 client bundle，stub fetch）：11 条断言覆盖搜索、展开、下载、进度渲染，因为插件本身不带 devDependencies，不把 jsdom 引进仓库。
+
+### 接入中转站：一条命令写 provider
+
+- 目标不是「支持某个中转站」，而是「任意 OpenAI 兼容端点」：`tools/connect-relay.mjs` 只认 `GET /v1/models` 这一条约定，默认值指向 `https://dev.lain42.top/relay/v1`。
+- 写 provider 靠缩进扫描而不是 YAML 解析：在 `^ {4}providers:` 下面找 `^ {6}<id>:` 到下一个缩进 ≤6 的行作块边界，命中就整段替换、没命中就插到 `providers:` 之后（跳过紧跟的注释行）。这样 profile 里 2000 行手写 YAML 的注释、顺序、`!!js` 表达式一条都不动。
+- 替换前先 `extractExtras()`：把旧块里除 `displayName/apiKeyEnv/api/baseURL/models` 之外的字段（`retryPolicy`、`headers`、`compat`）原样搬到新块 `models:` 之前，避免刷新模型表顺手把重试策略抹掉。
+- 模型清单默认做减法：`NON_CHAT = /embed|rerank|tts|asr|whisper|sdxl|flux|lyria|bge|clip|cosyvoice|sensevoice|image|audio|video/i`，实测 474 条里剔掉 85 条嵌入/重排/语音/生图条目，剩 389 条能真的对话；`--no-exclude` 可全量写入。
+- 密钥只写变量名：`apiKeyEnv` 默认 `<ID 大写>_API_KEY`，密钥按 `--key` → `--key-file` → 环境变量 → `~/.dsh/.credentials.yaml` 的 `refs` 顺序取；`--save-key` 用 python3 + PyYAML 往 `refs` 里补一条（保留 0600）。
+- `--api` 支持 `openai-completions` / `anthropic-messages` / `openai-responses`：relay 的 bundle 里同时出现 `/v1/chat/completions`、`/v1/messages`、`/v1/responses`，三种协议都能挂。
+- 写完 `--verify` 真打一次 `/chat/completions`，返回内容、tokens、耗时一起打印——配置写错时这一步先炸，不用等重启才发现。
+- 实测：`--id devlain42 --replace --verify --verify-model deepseek-v3.2` → 389 条模型写入 desktop profile，返回「在线」11 tokens / 3.73s；备份 `cordis.patch.yml.bak-relay-20261209T040652`。
+- 不做成插件 op，是因为这条链只碰 profile 文本、不需要宿主运行时；独立脚本既能本地跑，也能 `curl | node --input-type=module -` 直接跑。
