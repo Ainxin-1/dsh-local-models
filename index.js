@@ -1344,6 +1344,46 @@ export function apply(ctx, config = {}) {
   }
 
   /**
+   * One short chat turn against the endpoint, so "connected" means "answered",
+   * not "the model list parsed". Throws on any non-2xx or empty reply.
+   */
+  const verifyEndpoint = async (base, key, model, timeoutMs = 30000) => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const started = Date.now()
+    try {
+      const response = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${key}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: '只回复两个字：在线' }],
+          // Reasoning models spend the whole budget on thinking and then answer
+          // nothing, which the relay reports as "neither text nor tool calls".
+          // 64 leaves room for the thinking block plus a short reply.
+          max_tokens: 64,
+          stream: false,
+        }),
+        signal: controller.signal,
+      })
+      const text = await response.text()
+      if (!response.ok) throw new Error(`HTTP ${response.status} ${text.slice(0, 120)}`)
+      const body = JSON.parse(text)
+      const message = body?.choices?.[0]?.message ?? {}
+      const reply = String(message.content ?? '').trim()
+        || String(message.reasoning_content ?? message.reasoning ?? '').trim()
+        || (message.tool_calls?.length ? '(tool call)' : '')
+      if (!reply) throw new Error('返回内容为空')
+      return { model, reply: reply.slice(0, 40), ms: Date.now() - started, tokens: body?.usage?.total_tokens ?? null }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /**
    * Turn any OpenAI-compatible endpoint into a provider row, live.
    *
    * The config editor applies the write to the running profile, and the
@@ -1365,9 +1405,15 @@ export function apply(ctx, config = {}) {
 
     if (typed) {
       if (!credentials) return { ok: false, error: '这个 profile 没有凭据服务，无法保存密钥' }
-      await credentials.set(keyEnv, typed)
+      try {
+        await credentials.set(keyEnv, typed)
+      } catch (error) {
+        return { ok: false, error: `写入凭据库失败：${String(error?.message ?? error)}` }
+      }
     }
-    const stored = typed || (credentials ? (await credentials.resolve?.(keyEnv))?.value : undefined) || ''
+    // resolve() may hand back the secret directly or a descriptor wrapping it.
+    const resolved = credentials?.resolve ? await credentials.resolve(keyEnv) : undefined
+    const stored = typed || (typeof resolved === 'string' ? resolved : resolved?.value) || ''
 
     const all = await fetchEndpointModels(base, stored)
     const chat = all.filter((model) => !NON_CHAT_MODEL.test(model))
@@ -1376,19 +1422,46 @@ export function apply(ctx, config = {}) {
     if (!picked.length) return { ok: false, error: `${base} 上没有可用的对话模型` }
     const models = picked.map((model) => ({ id: model, name: model }))
 
+    // Replace the identity fields but keep whatever else the row carries:
+    // retryPolicy, headers, compat and context defaults are usually hand-tuned,
+    // and a model-list refresh has no business deleting them.
+    const previous = editor.entries()
+      .find((entry) => entry.options?.id === 'llm-pi-ai')?.value?.providers?.[id] ?? {}
+    const row = {
+      ...previous,
+      displayName: String(args.name || id),
+      apiKeyEnv: keyEnv,
+      api: 'openai-completions',
+      baseURL: base,
+      models,
+    }
+    const kept = Object.keys(previous).filter((name) => !['displayName', 'apiKeyEnv', 'api', 'baseURL', 'models'].includes(name))
+
     await editor.edit(target, (current) => ({
       ...(current ?? {}),
       providers: {
         ...(current?.providers ?? {}),
-        [id]: {
-          displayName: String(args.name || id),
-          apiKeyEnv: keyEnv,
-          api: 'openai-completions',
-          baseURL: base,
-          models,
-        },
+        [id]: row,
       },
     }))
+
+    // Verify after the write: a failing chat means the row exists but cannot
+    // answer, which is exactly what the caller needs to know.
+    let verified = null
+    const verifyErrors = []
+    if (args.verify !== false && stored) {
+      // A relay fronts many upstreams and any single one can be down; try a few
+      // before calling the whole endpoint broken.
+      for (const candidate of models.slice(0, 4)) {
+        try {
+          verified = await verifyEndpoint(base, stored, candidate.id)
+          break
+        } catch (error) {
+          verifyErrors.push(`${candidate.id}: ${String(error?.message ?? error).slice(0, 80)}`)
+        }
+      }
+    }
+    const verifyError = verified ? '' : verifyErrors.join('; ')
 
     return {
       ok: true,
@@ -1399,6 +1472,9 @@ export function apply(ctx, config = {}) {
       models: models.length,
       total: all.length,
       dropped: all.length - chat.length,
+      keptFields: kept,
+      verified,
+      verifyError,
     }
   }
 

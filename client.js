@@ -1480,11 +1480,28 @@ window.__ModuleLoader__.load({
           hint ? h('div', { style: { ...css.mono, marginTop: '4px', marginBottom: 0 } }, hint) : null,
         )
 
+      const verifyLine = !result?.ok ? null : result.verified
+        ? h('div', { style: { color: 'var(--dsw-alias-label-success, #16a34a)', marginBottom: '6px' } },
+            `验证通过：${result.verified.model} → “${result.verified.reply}”（${result.verified.ms} ms${result.verified.tokens ? `，${result.verified.tokens} tokens` : ''}）`,
+          )
+        : result.verifyError
+          ? h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '6px' } },
+              `模型表已写入，但验证失败：${result.verifyError}`,
+            )
+          : null
+
+      const keptLine = !result?.ok || !result.keptFields?.length ? null
+        : h('div', { style: { ...css.mono, marginBottom: '4px' } },
+            `保留了旧配置里的 ${result.keptFields.join('、')}`,
+          )
+
       const outcome = !result ? null : result.ok
         ? h('div', { style: { marginTop: '12px' } },
             h('div', { style: { color: 'var(--dsw-alias-label-success, #16a34a)', marginBottom: '6px' } },
               `已接入 ${result.models} 个模型（端点列出 ${result.total} 条，跳过 ${result.dropped} 条非对话模型）`,
             ),
+            verifyLine,
+            keptLine,
             h('div', { style: { ...css.mono, marginBottom: 0 } },
               `供应商 ${result.id} · ${result.baseURL}`,
               h('br'),
@@ -1499,7 +1516,7 @@ window.__ModuleLoader__.load({
 
       return h('div', null,
         h('div', { style: { ...css.mono, marginBottom: '12px' } },
-          '把一个 OpenAI 兼容端点写成供应商：读它的 /models，过滤非对话模型，写入 llm-pi-ai 并保存密钥。',
+          '把一个 OpenAI 兼容端点写成供应商：读它的 /models，过滤非对话模型，写入 llm-pi-ai，保存密钥，再打一次真实对话确认能用。',
         ),
         field('地址', h('input', {
           value: url,

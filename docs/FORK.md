@@ -161,5 +161,7 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - 密钥处理与命令行版相反：面板里填了才写凭据库（`keyStored: true`），留空就沿用库里已有的 `<ID>_API_KEY`；端点公开时留空也能连，只是模型菜单里真正发请求时会 401。
 - 错误分三类给出人话：HTTP 非 2xx（401/403 额外提示「这个端点需要密钥」）、响应不是 JSON（「这个地址不是 OpenAI 兼容端点？」）、id 非法（给出示例）。
 - 与命令行版的取舍：面板版固定 `openai-completions`、不截断模型表（有多少写多少）、不能改 `retryPolicy`；需要这些就用脚本。
-- 实测（宿主模拟 + jsdom）：真实 relay `connect` → 389/474、`dropped` 85、密钥写入 39 字符；`max: 3` 截断生效；错误地址回报「返回的不是 JSON」；面板 14 条断言（预填、三个输入、成功行、密钥变量、清空密钥、错误行）全绿。
+- 覆盖前先读旧行：`{...previous, displayName, apiKeyEnv, api, baseURL, models}`，把 `retryPolicy` / `headers` / `compat` 留给用户，返回 `keptFields` 让面板说明「保留了旧配置里的 retryPolicy」。命令行版的 `extractExtras()` 做的是同一件事，只是它面对文本、这里面对对象。
+- 接入即验证：写完用第一个模型打一次 `chat/completions`（`max_tokens: 64`），失败就换下一个，最多 4 个。踩过的两个坑：`max_tokens: 8` 会被推理模型的思考块吃光，上游返回空 content，relay 报「neither text nor tool calls」，看着像端点坏了；`max_tokens: 64` 才够「先想再答」。另一类 502 是 relay 自己的池子坏了（`free:*` 报 `OPENROUTER_API_KEY not set`、`gemini-aistudio-pool-1` 报 404），重试别的模型能绕过，报告里也能把原因带出来。
+- 实测（宿主模拟 + jsdom）：真实 relay `connect` → 389/474、`dropped` 85、密钥写入 39 字符、`verified` = `deepseek-v4.1-flash → 在线, 929 ms, 61 tokens`；`max: 3` 截断生效；错误地址回报「返回的不是 JSON」；面板 16 条断言（预填、三个输入、成功行、验证行、保留字段行、密钥变量、清空密钥、错误行）全绿。
 - 测试坑：jsdom 里用原生 `Event('input')` 打不到 React 18 的 `onChange`（`seen=[]`，DOM 值变了状态没变），必须 `react-dom/test-utils` 的 `Simulate.change`；早先「通过」的搜索断言其实是空查询跑出来的假绿。
