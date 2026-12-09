@@ -151,4 +151,15 @@ dry-run      资产匹配到 llama-b13070-bin-ubuntu-vulkan-x64.tar.gz，打印 
 - `--api` 支持 `openai-completions` / `anthropic-messages` / `openai-responses`：relay 的 bundle 里同时出现 `/v1/chat/completions`、`/v1/messages`、`/v1/responses`，三种协议都能挂。
 - 写完 `--verify` 真打一次 `/chat/completions`，返回内容、tokens、耗时一起打印——配置写错时这一步先炸，不用等重启才发现。
 - 实测：`--id devlain42 --replace --verify --verify-model deepseek-v3.2` → 389 条模型写入 desktop profile，返回「在线」11 tokens / 3.73s；备份 `cordis.patch.yml.bak-relay-20261209T040652`。
-- 不做成插件 op，是因为这条链只碰 profile 文本、不需要宿主运行时；独立脚本既能本地跑，也能 `curl | node --input-type=module -` 直接跑。
+- 独立脚本的价值是「不依赖宿主」：能本地跑、能 `curl | node --input-type=module -` 一把跑完、能改手写字段。面板里的同类功能见下一节，两者共用同一套过滤与命名规则，但写入路径不同。
+
+### 面板内的「中转站」标签：不用重启
+
+- 命令行版直接改 profile 文本，所以必须重启；面板版走宿主服务，写完立即生效：`configEditor.edit()` 改运行中的 `llm-pi-ai` 行，`credentials.set()` 写密钥，凭据服务随后 `notifyUpdated`，模型菜单当场刷新。
+- 只开一个 op：`connect`（payload `{url, id, key, max}`），宿主侧对应 `connectProvider`。地址规范化 `endpointBase()`：补 scheme、去尾斜杠、缺 `/v1` 就补——面板里写 `dev.lain42.top/relay` 也能连上。
+- 供应商 id 走 `providerIdOf()`（小写、非字母数字转连字符）：id 同时是配置键名和密钥变量前缀，乱填会把凭据库写成 `FOO/BAR_API_KEY` 这种没人认得的名字。
+- 密钥处理与命令行版相反：面板里填了才写凭据库（`keyStored: true`），留空就沿用库里已有的 `<ID>_API_KEY`；端点公开时留空也能连，只是模型菜单里真正发请求时会 401。
+- 错误分三类给出人话：HTTP 非 2xx（401/403 额外提示「这个端点需要密钥」）、响应不是 JSON（「这个地址不是 OpenAI 兼容端点？」）、id 非法（给出示例）。
+- 与命令行版的取舍：面板版固定 `openai-completions`、不截断模型表（有多少写多少）、不能改 `retryPolicy`；需要这些就用脚本。
+- 实测（宿主模拟 + jsdom）：真实 relay `connect` → 389/474、`dropped` 85、密钥写入 39 字符；`max: 3` 截断生效；错误地址回报「返回的不是 JSON」；面板 14 条断言（预填、三个输入、成功行、密钥变量、清空密钥、错误行）全绿。
+- 测试坑：jsdom 里用原生 `Event('input')` 打不到 React 18 的 `onChange`（`seen=[]`，DOM 值变了状态没变），必须 `react-dom/test-utils` 的 `Simulate.change`；早先「通过」的搜索断言其实是空查询跑出来的假绿。

@@ -51,6 +51,9 @@ const DEFAULTS = {
   // Hugging Face access token, only needed for gated or private repositories.
   // $HF_TOKEN / $HUGGING_FACE_HUB_TOKEN are read when this is empty.
   hfToken: '',
+  // Default relay for the panel's one-click provider setup. Empty disables the
+  // prefill but the field stays usable.
+  relayUrl: 'https://dev.lain42.top/relay/v1',
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -64,6 +67,13 @@ const DEFAULTS = {
 
 /** Extensions offered in the browser and accepted by `add`. */
 const MODEL_EXTENSIONS = ['.gguf']
+
+/**
+ * Ids that a chat-completions endpoint lists but that no chat turn can use:
+ * embeddings, rerankers, speech, and image/video generators. A relay publishes
+ * all of them from the same catalogue, so the picker has to drop them by name.
+ */
+const NON_CHAT_MODEL = /embed|rerank|tts|asr|whisper|sdxl|flux|lyria|bge|clip|cosyvoice|sensevoice|image|audio|video/i
 
 /**
  * Downloadable models, mirror-first.
@@ -1278,6 +1288,120 @@ export function apply(ctx, config = {}) {
 
   // ---- provider registration -----------------------------------------
 
+  // ---- relay / provider onboarding ------------------------------------
+
+  /**
+   * Normalize an endpoint root so both `https://host/relay` and
+   * `https://host/relay/` reach `https://host/relay/v1`.
+   */
+  const endpointBase = (raw) => {
+    let text = String(raw ?? '').trim()
+    if (!text) throw new Error('请填写中转站地址，例如 https://dev.lain42.top/relay/v1')
+    if (!/^https?:\/\//i.test(text)) text = `https://${text}`
+    text = text.replace(/\/+$/, '')
+    if (!/\/v1$/i.test(text)) text += '/v1'
+    return text
+  }
+
+  /**
+   * Provider ids address credential records, so they follow the record
+   * grammar: lowercase and hyphen-separated.
+   */
+  const providerIdOf = (raw) => {
+    const id = String(raw ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+    if (!id) throw new Error('供应商 id 不能为空，示例：devlain42')
+    return id
+  }
+
+  /** Read the endpoint's model catalogue. Public relays answer without a key. */
+  const fetchEndpointModels = async (base, key, timeoutMs = 20000) => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const response = await fetch(`${base}/models`, {
+        headers: { accept: 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
+        signal: controller.signal,
+      })
+      const text = await response.text()
+      if (!response.ok) {
+        const hint = response.status === 401 || response.status === 403
+          ? '（这个端点需要密钥，请在「密钥」里填写，或先写进凭据库）'
+          : ` ${text.slice(0, 120)}`
+        throw new Error(`拉取模型清单失败：HTTP ${response.status}${hint}`)
+      }
+      let body
+      try {
+        body = JSON.parse(text)
+      } catch {
+        throw new Error(`拉取模型清单失败：${base}/models 返回的不是 JSON（这个地址不是 OpenAI 兼容端点？）`)
+      }
+      const list = Array.isArray(body) ? body : body?.data
+      if (!Array.isArray(list)) throw new Error('模型清单里没有 data 数组')
+      return list.map((item) => String(item?.id ?? '').trim()).filter(Boolean)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /**
+   * Turn any OpenAI-compatible endpoint into a provider row, live.
+   *
+   * The config editor applies the write to the running profile, and the
+   * credential service notifies `llm-pi-ai`, so the models show up in the
+   * picker without restarting DSH. The key is written to the credential store
+   * under `<ID>_API_KEY` and only that name lands in the config file.
+   */
+  const connectProvider = async (args) => {
+    const editor = ctx.get('configEditor')
+    if (!editor) return { ok: false, error: '这个 profile 没有配置编辑器，无法接入供应商' }
+    const target = editor.entries().find((entry) => entry.options?.id === 'llm-pi-ai')
+    if (!target) return { ok: false, error: '找不到 llm-pi-ai 配置行，无法接入供应商' }
+
+    const base = endpointBase(args.url || cfg.relayUrl)
+    const id = providerIdOf(args.id || 'relay')
+    const keyEnv = `${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
+    const credentials = ctx.get('credentials')
+    const typed = String(args.key ?? '').trim()
+
+    if (typed) {
+      if (!credentials) return { ok: false, error: '这个 profile 没有凭据服务，无法保存密钥' }
+      await credentials.set(keyEnv, typed)
+    }
+    const stored = typed || (credentials ? (await credentials.resolve?.(keyEnv))?.value : undefined) || ''
+
+    const all = await fetchEndpointModels(base, stored)
+    const chat = all.filter((model) => !NON_CHAT_MODEL.test(model))
+    const max = Number(args.max) || 0
+    const picked = max > 0 ? chat.slice(0, max) : chat
+    if (!picked.length) return { ok: false, error: `${base} 上没有可用的对话模型` }
+    const models = picked.map((model) => ({ id: model, name: model }))
+
+    await editor.edit(target, (current) => ({
+      ...(current ?? {}),
+      providers: {
+        ...(current?.providers ?? {}),
+        [id]: {
+          displayName: String(args.name || id),
+          apiKeyEnv: keyEnv,
+          api: 'openai-completions',
+          baseURL: base,
+          models,
+        },
+      },
+    }))
+
+    return {
+      ok: true,
+      id,
+      baseURL: base,
+      keyEnv,
+      keyStored: Boolean(stored),
+      models: models.length,
+      total: all.length,
+      dropped: all.length - chat.length,
+    }
+  }
+
   /**
    * Write this model into `llm-pi-ai` so it appears in DSH's model picker.
    *
@@ -1634,6 +1758,9 @@ export function apply(ctx, config = {}) {
           return { ok: false, error: 'alias required' }
         }
         return downloadModel(args.alias)
+
+      case 'connect':
+        return connectProvider(args)
 
       case 'hfSearch':
         return hfSearch(args)
@@ -2136,6 +2263,8 @@ export function apply(ctx, config = {}) {
           // Why the last launch-parameter derivation failed, per model. Without
           // it the panel could only say "cannot start" and never why.
           launchFailures: Object.fromEntries(launchFailures),
+          // Prefill for the panel's relay tab, so the address lives in one place.
+          relayUrl: cfg.relayUrl,
           lanAddresses,
           // Keys are shown once, on generation. The card needs to know whether
           // one exists, not what it is.

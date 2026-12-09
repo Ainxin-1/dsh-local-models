@@ -1438,12 +1438,103 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * Relay tab: point the plugin at any OpenAI-compatible endpoint and let the
+     * Host write the provider row. Both the config write and the credential
+     * write go through DSH services, so the new models appear in the picker
+     * without a restart.
+     */
+    function RelayTab() {
+      const [url, setUrl] = React.useState('')
+      const [id, setId] = React.useState('devlain42')
+      const [key, setKey] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [result, setResult] = React.useState(null)
+
+      React.useEffect(() => {
+        let alive = true
+        void call({ op: 'status' }).then((next) => {
+          if (!alive || !next?.relayUrl) return
+          // Prefill only: whatever the user already typed wins.
+          setUrl((current) => current || next.relayUrl)
+        })
+        return () => { alive = false }
+      }, [])
+
+      const submit = () => {
+        if (busy) return
+        setBusy(true)
+        setResult(null)
+        void call({ op: 'connect', url, id, key }).then((next) => {
+          setBusy(false)
+          setResult(next)
+          if (next?.ok) setKey('')
+        })
+      }
+
+      const inputStyle = { ...css.tierInput, width: 'auto', height: '32px', fontSize: '13px' }
+      const field = (label, input, hint) =>
+        h('div', { style: { marginBottom: '10px' } },
+          h('div', { style: { ...css.mono, marginBottom: '4px' } }, label),
+          input,
+          hint ? h('div', { style: { ...css.mono, marginTop: '4px', marginBottom: 0 } }, hint) : null,
+        )
+
+      const outcome = !result ? null : result.ok
+        ? h('div', { style: { marginTop: '12px' } },
+            h('div', { style: { color: 'var(--dsw-alias-label-success, #16a34a)', marginBottom: '6px' } },
+              `已接入 ${result.models} 个模型（端点列出 ${result.total} 条，跳过 ${result.dropped} 条非对话模型）`,
+            ),
+            h('div', { style: { ...css.mono, marginBottom: 0 } },
+              `供应商 ${result.id} · ${result.baseURL}`,
+              h('br'),
+              `密钥变量 ${result.keyEnv}${result.keyStored ? '（已写入凭据库）' : '（未填写，沿用已有凭据）'}`,
+              h('br'),
+              '模型菜单里已经可以选了，不需要重启。',
+            ),
+          )
+        : h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginTop: '12px' } },
+            String(result.error ?? '接入失败'),
+          )
+
+      return h('div', null,
+        h('div', { style: { ...css.mono, marginBottom: '12px' } },
+          '把一个 OpenAI 兼容端点写成供应商：读它的 /models，过滤非对话模型，写入 llm-pi-ai 并保存密钥。',
+        ),
+        field('地址', h('input', {
+          value: url,
+          placeholder: 'https://dev.lain42.top/relay/v1',
+          onChange: (event) => setUrl(event.target.value),
+          onKeyDown: (event) => { if (event.key === 'Enter') submit() },
+          style: inputStyle,
+        }), '不带 /v1 也可以，插件会补上。'),
+        field('供应商 id', h('input', {
+          value: id,
+          placeholder: 'devlain42',
+          onChange: (event) => setId(event.target.value),
+          style: inputStyle,
+        }), '写进配置的键名；密钥变量自动取 <ID>_API_KEY。'),
+        field('密钥', h('input', {
+          value: key,
+          type: 'password',
+          placeholder: '留空则沿用凭据库里已有的 <ID>_API_KEY',
+          onChange: (event) => setKey(event.target.value),
+          onKeyDown: (event) => { if (event.key === 'Enter') submit() },
+          style: inputStyle,
+        }), '只写进凭据库，配置文件里只出现变量名。'),
+        h('button', { style: css.btn(true), disabled: busy, onClick: submit },
+          busy ? '正在接入…' : '接入',
+        ),
+        outcome,
+      )
+    }
+
     /** The panel root. */
     function LocalModelsPanel() {
       const [tab, setTab] = React.useState('installed')
       return h('div', { style: css.page },
         h('div', { style: css.title }, '本地模型'),
-        h('div', { style: css.subtitle }, '管理本地模型：在市场里下载，或用「添加」选一个已有文件。'),
+        h('div', { style: css.subtitle }, '管理本地模型：在市场里下载，或用「添加」选一个已有文件；也可以在「中转站」里接入云端接口。'),
         h('div', { style: css.tabs },
           h('button', {
             style: css.tab(tab === 'installed'),
@@ -1453,9 +1544,13 @@ window.__ModuleLoader__.load({
             style: css.tab(tab === 'market'),
             onClick: () => setTab('market'),
           }, '市场'),
+          h('button', {
+            style: css.tab(tab === 'relay'),
+            onClick: () => setTab('relay'),
+          }, '中转站'),
         ),
         h('div', { style: css.body },
-          tab === 'installed' ? h(InstalledTab) : h(MarketTab),
+          tab === 'relay' ? h(RelayTab) : tab === 'installed' ? h(InstalledTab) : h(MarketTab),
         ),
       )
     }
