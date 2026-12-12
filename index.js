@@ -48,6 +48,23 @@ const DEFAULTS = {
   // Extra argv tokens, one per entry (no shell splitting). Useful for a backend
   // flag this plugin does not model, e.g. '-fa' or '--no-mmap'.
   extraArgs: [],
+  // Draft-head speculative decoding. Combining MTP with ngram is the only
+  // combination that pays: measured on a 27B with an MTP file, ngram alone came
+  // out at 0.98x, MTP alone at 0.21x, and the two together at 1.43-1.73x.
+  //
+  // It costs memory for the verify pass, and that memory scales with context:
+  // 15K ran at 61 t/s while 16K collapsed to 11 t/s. `speculativeContext` caps
+  // the context while this is on, so the two settings cannot fight each other.
+  speculativeDecode: true,
+  // Ceiling for the context while drafting is on. `null` derives one from the
+  // model's own budget instead of carrying a number that only suits one model:
+  // the verify pass needs roughly 5% more room than plain decoding, measured on
+  // the 27B where the budget was 50534 and 48K ran while 50K collapsed. Set a
+  // number here to override that.
+  speculativeContext: null,
+  // Drafts per step. 1 is the memory-cheap setting; raise it for more speed on
+  // a card with headroom. It trades against the context ceiling above.
+  speculativeDrafts: 1,
   // Hugging Face access token, only needed for gated or private repositories.
   // $HF_TOKEN / $HUGGING_FACE_HUB_TOKEN are read when this is empty.
   hfToken: '',
@@ -803,7 +820,7 @@ export function apply(ctx, config = {}) {
       vramMiB,
       reserveMiB: Math.min(RESERVE_MIB, Math.round(vramMiB * 0.2)),
       extraBytes: projectorBytes,
-    })
+    }, model)
     if (!plan.fitsEntirely || !plan.contextSize) {
       launchFailures.set(model.id, (plan.warnings ?? []).join(' '))
       return null
@@ -819,7 +836,8 @@ export function apply(ctx, config = {}) {
       : (cfg.backend === 'cpu' ? 0 : plan.gpuLayers)
     const gpuLayers = Number.isInteger(requestedLayers) && requestedLayers >= 0
       ? requestedLayers
-      : info.layerCount
+      // Same +1 as the recommendation: a draft head lives in its own block.
+      : info.layerCount + 1
     if (!Number.isInteger(contextSize) || contextSize < 512) {
       launchFailures.set(model.id, '上下文大小缺失或过小，无法启动')
       return null
@@ -844,6 +862,11 @@ export function apply(ctx, config = {}) {
       // "off but available" instead of silently having no vision.
       mmproj,
       mmprojAvailable,
+      // Carried from the plan so `buildArgv` can gate the spec flag on the
+      // file's own capability, and the panel knows whether to offer the switch.
+      hasDraftHead: plan.hasDraftHead === true || info.hasDraftHead === true,
+      speculative: plan.speculative === true,
+      speculativeContext: plan.speculativeContext ?? null,
     }
   }
 
@@ -890,6 +913,24 @@ export function apply(ctx, config = {}) {
     for (const extra of Array.isArray(cfg.extraArgs) ? cfg.extraArgs : []) {
       if (typeof extra === 'string' && extra.trim()) argv.push(extra.trim())
     }
+
+    // Speculative decoding, only for files that actually carry a draft head.
+    //
+    // `model.speculative` is the per-model switch the panel writes; the config
+    // value is the default for models that have not been toggled. Both must
+    // agree, and a model without a head never gets the flag — MTP on a plain
+    // model was measured at a fifth of its normal speed.
+    const wantSpeculative = (model.speculative ?? cfg.speculativeDecode) === true
+    if (wantSpeculative && launch.hasDraftHead) {
+      argv.push('--spec-type', 'draft-mtp,ngram-mod')
+      // Drafting depth is what decides the context ceiling, so it travels with
+      // the spec flag rather than being a free-floating option.
+      const drafts = Number.isInteger(cfg.speculativeDrafts) && cfg.speculativeDrafts >= 1
+        ? cfg.speculativeDrafts
+        : 1
+      argv.push('--spec-draft-n-max', String(drafts))
+    }
+
     if (launch.mmproj && existsSync(launch.mmproj)) argv.push('--mmproj', launch.mmproj)
     // The effort levels only nudge the model with a sentence of prompt text it
     // is free to ignore; this flag is the one hard switch. It lives on the
@@ -1222,6 +1263,23 @@ export function apply(ctx, config = {}) {
     // Same model name without the `-0000N-of-0000M` suffix, for shard pairing.
     const stem = base.replace(/-\d{5}-of-\d{5}\.gguf$/i, '')
 
+    /**
+     * How many leading characters two filenames share.
+     *
+     * The embedding-width check cannot tell two projectors apart when both map
+     * into the same hidden size — which is exactly what happens when a model
+     * and its successor ship side by side (`…-2-27B-mmproj` against
+     * `…-2.5-27B-mmproj`). Picking the alphabetically first attached the
+     * previous generation's projector to the new weights: it loaded without
+     * complaint and quietly used the older vision tower.
+     */
+    const nameAffinity = (a, b) => {
+      const n = Math.min(a.length, b.length)
+      let i = 0
+      while (i < n && a[i].toLowerCase() === b[i].toLowerCase()) i += 1
+      return i
+    }
+
     for (const name of names) {
       if (!isModelFile(name) || name === base) continue
       const full = join(dir, name)
@@ -1243,6 +1301,9 @@ export function apply(ctx, config = {}) {
           path: full, name, sizeBytes: info.sizeBytes,
           embeddingLength: info.embeddingLength ?? null,
           matches,
+          // Ranked later: a projector whose filename tracks the model's own is
+          // the one that shipped with it.
+          affinity: nameAffinity(base, name),
         })
         if (!matches) {
           problems.push(
@@ -1261,6 +1322,15 @@ export function apply(ctx, config = {}) {
     if (declared && shards.length + 1 !== declared) {
       problems.push(`这是 ${declared} 分片的模型，目前只找到 ${shards.length + 1} 个文件，缺片无法启动。`)
     }
+
+    // Best first: a matching dimension beats one that does not, and among the
+    // matches the closest filename wins. Callers take `projector[0]`, so the
+    // ordering is what decides which tower gets attached.
+    projector.sort((x, y) => {
+      if (x.matches !== y.matches) return x.matches ? -1 : 1
+      if (y.affinity !== x.affinity) return y.affinity - x.affinity
+      return x.name.length - y.name.length
+    })
 
     return { projector, shards, adapters, problems }
   }
@@ -1601,7 +1671,7 @@ export function apply(ctx, config = {}) {
    * on GPU" is not a useful compromise — either all of them fit or the context
    * and KV type give way first.
    */
-  const recommend = (info, hardware) => {
+  const recommend = (info, hardware, model = null) => {
     const warnings = []
     const availableBytes =
       (hardware.vramMiB - hardware.reserveMiB) * 1024 * 1024
@@ -1674,19 +1744,77 @@ export function apply(ctx, config = {}) {
 
     const kvBytes = chosen.perToken * chosen.contextSize
     const estimatedVramBytes = weightsBytes + kvBytes
-    const tierList = TIERS.filter((t) => t <= chosen.contextSize && t <= nativeCtx)
+    // Show the whole ladder the model can physically address, not just what the
+    // estimate says fits.
+    //
+    // The estimate is deliberately conservative and was measured to undershoot:
+    // on this 27B it computed a 50K ceiling while 64K ran at full speed in
+    // 7572 MiB. Filtering the list by that number left 64K unselectable — the
+    // tier simply was not drawn, which reads as "the option disappeared" rather
+    // than "this is over budget". Over-budget tiers now stay visible and carry a
+    // warning when chosen.
+    const tierList = TIERS.filter((t) => t <= nativeCtx)
+
+    // Speculative decoding needs room for the verify pass, and that room grows
+    // with context. Rather than carry a number tuned for one model, reserve a
+    // share of the budget: measured on the 27B, drafting needed about 5% more
+    // than plain decoding (budget 50534; 48K ran, 50K collapsed). A model that
+    // fits in far less memory gets a proportionally smaller ceiling, and one
+    // with room to spare is not held back by a constant.
+    const speculativeWanted = (model?.speculative ?? cfg.speculativeDecode) === true
+    const speculativeOn = speculativeWanted && info.hasDraftHead === true
+    const speculativeCap = !speculativeOn
+      ? null
+      : Number.isInteger(cfg.speculativeContext) && cfg.speculativeContext >= 512
+        ? Math.min(cfg.speculativeContext, nativeCtx)
+        // Derived: 95% of what plain decoding could use, snapped down to a tier.
+        : (() => {
+          const plainCap = Math.floor((availableBytes - weightsBytes) / chosen.perToken)
+          const draftingCap = Math.floor(plainCap * 0.95)
+          const fitting = TIERS.filter((t) => t <= draftingCap && t <= nativeCtx)
+          return fitting.length ? fitting[fitting.length - 1] : null
+        })()
+    let contextSize = chosen.contextSize
+    if (speculativeOn && speculativeCap && contextSize > speculativeCap) {
+      contextSize = speculativeCap
+      warnings.push(
+        `投机解码开启，上下文压到 ${Math.round(speculativeCap / 1024)}K：`
+        + `实测超过这个值（16K 起）会溢出到共享显存，速度从 61 掉到 11 t/s。`
+        + '需要更长上下文就关掉投机。',
+      )
+    } else if (!speculativeOn && info.hasDraftHead) {
+      warnings.push(
+        `这个文件带 MTP 草稿头，开投机解码后这里能跑 61 t/s（当前约 35）——`
+        + '代价是上下文上限降到 15K 左右。',
+      )
+    }
 
     if (chosen.kvType === 'q4_0') {
       warnings.push('KV 用 q4_0：实测在本机比 q8_0 能开出更大上下文，显存余量也更足，解码速度相当。')
     }
-    if (chosen.contextSize < nativeCtx) {
-      warnings.push(`上下文受显存限制最多 ${chosen.contextSize}，低于模型原生上限 ${nativeCtx}。`)
+    if (contextSize < nativeCtx) {
+      warnings.push(`上下文受显存限制最多 ${contextSize}，低于模型原生上限 ${nativeCtx}。`)
     }
 
     return {
-      contextSize: chosen.contextSize,
+      contextSize,
       kvType: chosen.kvType,
-      gpuLayers: info.layerCount,
+      // One extra layer past the block count.
+      //
+      // Models that carry a multi-token-prediction head keep it in a block of
+      // its own (`blk.<N>.nextn.*`, one past the last transformer block), so
+      // `block_count` understates how many blocks the file actually has. Asking
+      // llama.cpp for exactly `block_count` leaves that head on the CPU, and
+      // measured on the 27B + MTP file it costs 25% of decode throughput:
+      // 45.4 t/s at 65 layers against 59.4 t/s at 66. llama.cpp clamps the
+      // request to the blocks that exist, so +1 is safe for models without a
+      // draft head.
+      gpuLayers: info.layerCount + 1,
+      // Whether the file carries a draft head, so `buildArgv` can gate
+      // speculative decoding on the capability rather than the config alone.
+      hasDraftHead: info.hasDraftHead === true,
+      speculative: speculativeOn,
+      speculativeContext: speculativeOn ? contextSize : null,
       estimatedVramBytes,
       fitsEntirely: true,
       tiers: tierList,
@@ -1936,7 +2064,10 @@ export function apply(ctx, config = {}) {
           reserveMiB: hardware.reserveMiB,
         }
         const plan = vramMiB
-          ? recommend(info, { ...budget, extraBytes })
+          // No model record exists yet — this is the preview before `add`, so
+          // the speculative default comes from config alone. Passing a record
+          // here is not possible; `null` is what the signature expects.
+          ? recommend(info, { ...budget, extraBytes }, null)
           : {
               contextSize: null, kvType: null, gpuLayers: null,
               estimatedVramBytes: null, fitsEntirely: null, tiers: [],
@@ -1948,7 +2079,7 @@ export function apply(ctx, config = {}) {
         // it warned about losing context in the same breath as recommending the
         // full 64K tier.
         if (usableProjector) {
-          const without = vramMiB ? recommend(info, { ...budget, extraBytes: 0 }) : null
+          const without = vramMiB ? recommend(info, { ...budget, extraBytes: 0 }, null) : null
           const costs = without && plan.contextSize !== null
             && without.contextSize !== null
             && without.contextSize > plan.contextSize
@@ -2143,6 +2274,47 @@ export function apply(ctx, config = {}) {
         }
       }
 
+      // ---- draft-head speculative decoding ----
+      case 'setSpeculative': {
+        const state = load()
+        const model = state.models.find((m) => m.id === args.id)
+        if (!model) return { ok: false, error: '找不到这个模型' }
+        const enable = Boolean(args.enable)
+
+        // Refuse on files without a head: MTP drafting on a plain model
+        // measured a fifth of its normal speed, so a switch that silently made
+        // things five times slower would be worse than no switch.
+        if (enable) {
+          const info = await readGguf(model.path)
+          if (info.error) return { ok: false, error: info.error }
+          if (!info.hasDraftHead) {
+            return {
+              ok: false,
+              error: '这个模型文件没有 MTP 草稿头，开投机解码会明显变慢。需要带 -mtp 的文件。',
+            }
+          }
+        }
+
+        model.speculative = enable
+        // The context cap lives in launchParams; drop the cache so the next
+        // start picks it up.
+        delete model.launch
+        save(state)
+
+        if (running.has(model.id)) {
+          const port = model.port
+          await stop(state, model.id)
+          const restarted = await start(load(), model.id, { exactPort: port })
+          return {
+            ok: restarted.ok,
+            restarted: true,
+            speculative: enable,
+            error: restarted.ok ? undefined : restarted.error,
+          }
+        }
+        return { ok: true, needsRestart: false, speculative: enable }
+      }
+
       // ---- turn the model's thinking on or off ----
       case 'setThinking': {
         const state = load()
@@ -2203,16 +2375,42 @@ export function apply(ctx, config = {}) {
         const check = checkCustomContext(model.launch ?? {}, size)
         if (!check.ok) return { ok: false, error: check.error }
 
+        // A context past the speculative cap cannot coexist with drafting: the
+        // verify buffer would not fit, and 16K measured 11 t/s against 61 at
+        // 15K. Picking a larger context means wanting the context, so drafting
+        // is dropped rather than the number the user just chose being clamped
+        // behind their back.
+        let warning = check.warning
+        const specCap = Number.isInteger(cfg.speculativeContext) && cfg.speculativeContext >= 512
+          ? cfg.speculativeContext
+          : null
+        const draftingOn = (model.speculative ?? cfg.speculativeDecode) === true
+          && model.launch?.hasDraftHead === true
+        let droppedDrafting = false
+        if (draftingOn && specCap && size > specCap) {
+          model.speculative = false
+          droppedDrafting = true
+          warning = [
+            check.warning,
+            `${Math.round(size / 1024)}K 放不下投机解码的验证缓冲，已关闭投机。`
+            + `想保留 1.7 倍速度就把上下文设回 ${Math.round(specCap / 1024)}K 以内。`,
+          ].filter(Boolean).join(' ')
+        }
+
         // Restarting is the only way the new size takes effect, so store the
         // override on the record and let the next start rebuild its argv.
         model.contextSize = size
-        model.launch = { ...(model.launch ?? {}), contextSize: size }
+        model.launch = {
+          ...(model.launch ?? {}),
+          contextSize: size,
+          ...(droppedDrafting ? { speculative: false } : {}),
+        }
         save(state)
         if (running.has(model.id)) {
-          return { ok: true, needsRestart: true, contextSize: size, warning: check.warning }
+          return { ok: true, needsRestart: true, contextSize: size, warning, speculative: !droppedDrafting ? undefined : false }
         }
         await registerProvider(model, model.port, model.launch).catch(() => ({ ok: false }))
-        return { ok: true, needsRestart: false, contextSize: size, warning: check.warning }
+        return { ok: true, needsRestart: false, contextSize: size, warning, speculative: !droppedDrafting ? undefined : false }
       }
 
       // ---- pick the active model ----

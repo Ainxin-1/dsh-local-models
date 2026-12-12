@@ -222,6 +222,31 @@ export async function readGguf(path) {
     const kvLayerCount =
       interval && layerCount ? Math.ceil(layerCount / interval) : (layerCount ?? null)
 
+    // A multi-token-prediction draft head lives in a block of its own and shows
+    // up as `blk.<N>.nextn.*` (DeepSeek naming, what PrismML ships) or
+    // `blk.<N>.mtp.*`. Only a file that has one can use speculative decoding —
+    // enabling it on a plain model measured 5x slower, so the flag is gated on
+    // this rather than applied to every model.
+    //
+    // Reading the tensor table costs names plus 32 bytes each; a 866-tensor file
+    // is tens of milliseconds, against the ~400 ms the tensors themselves take.
+    let hasDraftHead = false
+    let draftHeadBlock = null
+    for (let i = 0; i < tensorCount; i += 1) {
+      const name = await r.string()
+      const dims = await r.uint32()
+      for (let d = 0; d < dims; d += 1) await r.u64()
+      await r.uint32() // element type
+      await r.u64() // offset within the data section
+      if (!hasDraftHead) {
+        const match = /^blk\.(\d+)\.(?:nextn|mtp)\./.exec(name)
+        if (match) {
+          hasDraftHead = true
+          draftHeadBlock = Number(match[1])
+        }
+      }
+    }
+
     return {
       path,
       ok: true,
@@ -235,6 +260,10 @@ export async function readGguf(path) {
       layerCount: layerCount ?? null,
       kvLayerCount,
       kvStride: interval ?? null,
+      // The extra block holding the draft head. Its presence means
+      // `--n-gpu-layers` needs one more than `block_count`.
+      hasDraftHead,
+      draftHeadBlock,
       headCount: headCount ?? null,
       kvHeadCount: kvHeadCount ?? null,
       keyLength: keyLength ?? null,

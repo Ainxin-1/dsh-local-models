@@ -636,6 +636,21 @@ window.__ModuleLoader__.load({
         })
       }
 
+      const setSpeculative = (id, enable) => {
+        setBusyId(id)
+        setNotice(null)
+        return call({ op: 'setSpeculative', id, enable }).then((r) => {
+          setBusyId(null)
+          if (!r.ok) {
+            setNotice({ kind: 'error', text: r.error })
+            return r
+          }
+          setNotice(null)
+          refresh()
+          return r
+        })
+      }
+
       const setLan = (id, enable, extra = {}) => {
         setBusyId(id)
         setNotice(null)
@@ -1004,6 +1019,51 @@ window.__ModuleLoader__.load({
                       h('span', { style: css.mono }, projectorName ?? ''),
                     )
                   })(),
+
+                  // Speculative decoding. Only offered for files that carry a
+                  // draft head — on a plain model MTP drafting measured a fifth
+                  // of normal speed, so an unconditional switch would be a trap.
+                  m.launch?.hasDraftHead
+                    ? (() => {
+                        const on = m.speculative ?? m.launch?.speculative ?? false
+                        return h('div', {
+                          style: { display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' },
+                        },
+                          h('span', { style: { fontSize: '13px' } }, '投机解码'),
+                          h('span', { style: css.mono }, on ? '开启' : '关闭'),
+                          h('span', { style: { flex: '1 1 auto' } }),
+                          h('button', {
+                            type: 'button',
+                            role: 'switch',
+                            'aria-checked': on,
+                            'aria-label': '投机解码',
+                            disabled: busyId === m.id,
+                            onClick: () => void setSpeculative(m.id, !on),
+                            style: {
+                              position: 'relative', flex: 'none', width: '36px', height: '20px',
+                              borderRadius: '10px', border: 'none', padding: 0,
+                              cursor: busyId === m.id ? 'default' : 'pointer',
+                              background: on
+                                ? 'var(--dsw-alias-accent-fill, #3b82f6)'
+                                : 'var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,.35))',
+                              transition: 'background 120ms ease',
+                            },
+                          }, h('span', {
+                            style: {
+                              position: 'absolute', top: '2px', left: '2px', width: '16px', height: '16px',
+                              borderRadius: '50%', background: '#fff',
+                              transform: on ? 'translateX(16px)' : 'translateX(0)',
+                              transition: 'transform 120ms ease',
+                              boxShadow: '0 1px 2px rgba(0,0,0,0.25)',
+                            },
+                          })),
+                          h('span', { style: { ...css.mono, maxWidth: '320px' } },
+                            on
+                              ? '代码类 1.7×，上下文上限约 15K'
+                              : '常规速度，可用完整上下文'),
+                        )
+                      })()
+                    : null,
 
                   // LAN exposure. Off by default: a keyless server on 0.0.0.0 is
                   // reachable by every device on the network, so turning it on
