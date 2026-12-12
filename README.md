@@ -114,91 +114,27 @@ config:
   hfToken: ''            # 私有/gated 仓库；留空则读 $HF_TOKEN / $HUGGING_FACE_HUB_TOKEN
 ```
 
-## 接入云端供应商（中转站 / 任意 OpenAI 兼容端点）
+## 市场：搜索 Hugging Face
 
-`tools/connect-relay.mjs` 把任何 OpenAI 兼容端点一次性写成 DSH 的 provider：模型清单从端点的 `/v1/models` 现拉，密钥从凭据库读，写完可选打一次真实对话验证。**地址必须自己指定**，工具不带任何默认端点。
+面板的「市场」标签直接搜 Hugging Face 上的任意 GGUF 仓库，不依赖内置列表——上游仓库改名、换量化、下架，搜索都能找到当下的东西。
 
-```bash
-# 仓库内直接用
-node tools/connect-relay.mjs --url https://api.example.com/v1 --id myendpoint --replace --verify
+1. 输入关键词（qwen3 coder、deepseek r1、作者名都行），回车或点「搜索」
+2. 结果按下载量 / 点赞 / 最近更新排序，点开仓库看全部 .gguf 文件
+3. 单个文件点「下载」：镜像优先（HF_ENDPOINT → hf-mirror → ModelScope → 官方），.part 断点续传，只有 206 才追加，防镜像忽略 Range 拼坏文件
+4. 下完自动登记成模型：分配端口、读文件头、算推荐参数
 
-# 或者一条命令，不落盘
-curl -fsSL https://raw.githubusercontent.com/Ainxin-1/dsh-local-models/main/tools/connect-relay.mjs \
-  | node --input-type=module - --url https://api.example.com/v1 --id myendpoint --replace --verify
-```
-
-| 参数 | 作用 |
-|---|---|
-| `--url` | 端点根地址，写不写 `/v1` 都行（**必填**，或设 `RELAY_URL`） |
-| `--id` / `--name` | provider 键名与显示名（默认 `myendpoint`） |
-| `--key-env` | 密钥环境变量名，默认 `<ID 大写>_API_KEY` |
-| `--key` / `--key-file` / `--save-key` | 直接给密钥、从文件读、或写进 `~/.dsh/.credentials.yaml` 的 `refs` |
-| `--max` / `--filter` / `--exclude` / `--no-exclude` | 截断或筛选模型；默认剔除嵌入、重排、TTS/ASR、生图生视频这类不能当对话模型用的条目 |
-| `--free-only` / `--no-free` | 只看 `free:` 前缀的模型，或排除它们 |
-| `--api` | `openai-completions`（默认）/ `anthropic-messages` / `openai-responses` |
-| `--replace` | 同名 provider 已存在时整段替换（保留旧的 `retryPolicy` 等手写字段，只重写身份与模型表） |
-| `--verify` / `--verify-model` | 写完用密钥打一次 `chat/completions` |
-| `--list` / `--dry-run` / `--remove` | 只列清单、只打印将写入的 YAML、删除该 provider |
-| `--profile` | 指定 profile 目录，默认 `~/.dsh/profiles/desktop` |
-
-写前自动备份为 `cordis.patch.yml.bak-relay-<时间戳>`。`--verify` 会挑前几个模型各打一次 `chat/completions`，任一返回内容即视为端点可用。
-
-写进去的东西长这样，DSH 只在插件加载时读配置，所以改完要重启客户端：
-
-```yaml
-- id: llm-pi-ai
-  config:
-    providers:
-      myendpoint:
-        displayName: myendpoint
-        apiKeyEnv: MYENDPOINT_API_KEY
-        api: openai-completions
-        baseURL: https://api.example.com/v1
-        models:
-          - id: deepseek-v4.1-flash
-            name: deepseek-v4.1-flash
-```
-
-密钥有三种来源，按顺序取：`--key` / `--key-file`、环境变量、`~/.dsh/.credentials.yaml` 的 `refs`。配置文件里永远只有变量名，不写密钥值。
-
-### 在面板里接入（不用重启）
-
-侧边栏「本地模型」→「中转站」标签：填地址、供应商 id、密钥，点「接入」。宿主侧走的是配置编辑器与凭据服务，写完立刻通知 `llm-pi-ai`，模型菜单里当场就能选，不需要重启客户端。
-
-接入成功后宿主还会拿第一个模型打一次真实对话（`max_tokens: 64`，够推理模型先想完再答），把「模型表写进去了」和「真的能回答」分开报告：成功显示「验证通过：deepseek-v4.1-flash → “在线”（929 ms，61 tokens）」，失败显示「模型表已写入，但验证失败：…」。单个上游挂掉不影响结论——最多换 4 个模型重试。
-
-| 字段 | 说明 |
-|---|---|
-| 地址 | 端点根地址，不带 `/v1` 会自动补 |
-| 供应商 id | 写进配置的键名，同时决定密钥变量 `<ID>_API_KEY` |
-| 密钥 | 只写进凭据库；留空则沿用库里已有的同名密钥（端点公开时也可以留空） |
-
-与命令行版的区别：面板版一次只写一个 provider、固定 `openai-completions`、不做 `--max`/`--filter` 截断（端点有多少对话模型就写多少），换来的是无需重启。需要挑模型、换协议、或改 `retryPolicy` 之类手写字段时用命令行版。
+面板不内置模型清单。要一条命令装好模型，见上面的 install.sh --model。
 
 ## 用法
 
 1. 侧边栏点「本地模型」
-2. 「市场」标签里要么直接下载内置目录的模型（23 个），要么在顶部搜索框里搜 Hugging Face 上的任意 GGUF 仓库、展开挑一个量化版本下载（镜像优先，可续传、可取消、带进度与速率）；也可以「添加本地模型」→ 选一个已有的 `.gguf`
+2. 「添加本地模型」→ 选一个 .gguf 文件
 3. 看预检卡片：显存够不够、推荐多少上下文、有没有配套的投影器
 4. 确认添加
 5. 点「启动」，约 8 秒后就绪
 6. 打开模型菜单，选它，开始聊
 
 模型运行时会监听 `http://127.0.0.1:8200/v1`，任何 OpenAI 兼容客户端都能接。
-
-「市场」标签和 `install.sh --model` 共用同一张模型表，落盘位置也一样（`<模型目录>/<文件名>.gguf`），所以两边下载的模型互相认。下载走同一条镜像顺序，先写 `.part` 再校验字节数，中断后再次点下载会从断点续传。
-
-### 搜索 Hugging Face（不限内置目录）
-
-内置表只有 23 个常用模型，剩下的一次性挑选走搜索：
-
-1. 「市场」顶部输入关键词（`qwen3 coder`、`deepseek r1`、作者名也行），回车或点「搜索」
-2. 结果按下载量/点赞/更新时间排序，点一行展开该仓库的全部 `.gguf` 文件及字节数
-3. 单个文件点「下载」即可，进度条、速率、取消都和内置目录一致；下完自动登记成模型（分配端口、算推荐参数）
-
-搜索和文件列表都走 HF 官方 API（`/api/models`、`/api/models/<repo>?blobs=true`），请求顺序同样是 `$HF_ENDPOINT` → `hf-mirror.com` → `huggingface.co`——镜像站不带 API 时会自动落到官方域名，下载文件本身仍走镜像。
-
-私有或 gated 仓库需要令牌，三种给法（优先级从高到低）：配置项 `hfToken`、环境变量 `$HF_TOKEN`、`$HUGGING_FACE_HUB_TOKEN`。令牌只在请求头里带，不写日志。
 
 ## 推荐参数是怎么算的
 
@@ -231,7 +167,6 @@ index.js                   Host：进程托管、GGUF 解析、推荐引擎、�
 client.js                  界面：面板、预检、模型弹窗内的行
 gguf.js                    GGUF 文件头解析（只读元数据，不碰张量）
 install.sh                 跨平台一键安装（llama-server + 插件 + 配置 + 模型）
-tools/connect-relay.mjs    把任意 OpenAI 兼容端点写成 provider（地址必填）
 tools/bench.mjs            启动模型并测 prompt / 生成速度
 tools/goal-loop.mjs        goal 模式最小闭环（生成 → 校验 → 回灌）
 cordis.patch.yml           插件行与默认配置

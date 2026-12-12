@@ -1166,65 +1166,6 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /**
-     * One catalog row. Split out of MarketTab so the three states (running,
-     * downloaded, idle) can be rendered and checked on their own — the tab
-     * itself needs a live fetch to leave its loading state.
-     */
-    function MarketRow(props) {
-      const { entry, busy, rate, onDownload, onCancel } = props
-      const progress = entry.progress
-      const state = progress?.state
-      const total = progress?.total || entry.bytes
-      const received = progress?.received ?? 0
-      const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0
-
-      let action
-      if (state === 'running') {
-        action = h('button', { style: css.btn(false), onClick: () => onCancel(entry.alias) }, '取消')
-      } else if (entry.registered) {
-        action = h('span', { style: css.badge('muted') }, '已在列表')
-      } else if (entry.downloaded) {
-        action = h('span', { style: css.badge('muted') }, '已下载 · 未登记')
-      } else {
-        action = h('button', {
-          style: css.btn(true),
-          disabled: busy,
-          onClick: () => onDownload(entry.alias),
-        }, busy ? '提交中…' : '下载')
-      }
-
-      return h('div', { style: css.card },
-        h('div', { style: css.row },
-          h('div', { style: { minWidth: 0 } },
-            h('div', { style: { fontWeight: 500 } }, entry.alias),
-            h('div', { style: css.mono }, entry.repo + ' · ' + entry.file),
-            h('div', { style: { ...css.mono, marginTop: '2px' } },
-              (sizeText(entry.bytes) ?? '—')
-              // The catalog note often repeats the size ("2.3 GB · 推荐起步");
-              // the byte count above is authoritative, so strip the duplicate.
-              + (entry.note.replace(/^\s*[\d.]+\s*(GB|MB)\s*·?\s*/i, '').trim() || '')),
-          ),
-          action,
-        ),
-        state === 'running'
-          ? h('div', null,
-              h('div', { style: css.track }, h('div', { style: { ...css.fill, width: percent + '%' } })),
-              h('div', { style: { ...css.mono, marginTop: '6px' } },
-                (sizeText(received) ?? '0 MB') + ' / ' + (sizeText(total) ?? '—')
-                + ' · ' + percent + '%'
-                + (rate ? ' · ' + rate : '')
-                + (progress?.url ? ' · ' + progress.url.replace(/^https?:\/\//, '').slice(0, 40) : '')),
-            )
-          : null,
-        state === 'error' && progress?.error
-          ? h('div', { style: { ...css.mono, marginTop: '8px', color: 'var(--dsw-alias-label-error, #dc2626)' } }, progress.error)
-          : null,
-        state === 'cancelled'
-          ? h('div', { style: { ...css.mono, marginTop: '8px' } }, '已取消（再次下载会从断点续传）')
-          : null,
-      )
-    }
 
     /**     * The marketplace tab: the same catalog install.sh offers, downloaded
      * mirror-first (HF_ENDPOINT → hf-mirror → ModelScope → huggingface).
@@ -1241,7 +1182,7 @@ window.__ModuleLoader__.load({
       const samples = React.useRef(new Map())
 
       const refresh = React.useCallback(() => {
-        void call({ op: 'catalog' }).then((r) => {
+        void call({ op: 'market' }).then((r) => {
           if (r.ok) setView(r)
         })
       }, [])
@@ -1250,10 +1191,8 @@ window.__ModuleLoader__.load({
         refresh()
       }, [refresh])
 
-      const entries = view?.entries ?? []
       const jobs = view?.jobs ?? []
-      const running = entries.some((e) => e.progress?.state === 'running')
-        || jobs.some((job) => job.state === 'running')
+      const running = jobs.some((job) => job.state === 'running')
 
       React.useEffect(() => {
         if (!running) return undefined
@@ -1272,16 +1211,6 @@ window.__ModuleLoader__.load({
         const bytes = received - previous.bytes
         if (seconds <= 0 || bytes <= 0) return null
         return sizeText(bytes / seconds) + '/s'
-      }
-
-      const download = (alias) => {
-        setBusy(alias)
-        setNotice(null)
-        void call({ op: 'download', alias }).then((r) => {
-          setBusy(null)
-          if (!r.ok) setNotice({ kind: 'error', text: r.error })
-          refresh()
-        })
       }
 
       const cancel = (alias) => {
@@ -1402,7 +1331,7 @@ window.__ModuleLoader__.load({
       }
 
       if (!view) {
-        return h('div', { style: css.empty }, '正在读取模型目录…')
+        return h('div', { style: css.empty }, '正在读取下载目录…')
       }
 
       return h('div', null,
@@ -1483,135 +1412,18 @@ window.__ModuleLoader__.load({
                   )
                 }),
               ),
-        h('div', { style: { ...css.mono, marginBottom: '8px', marginTop: '4px' } }, '内置目录（离线可选）'),
-        ...entries.map((entry) =>
-          h(MarketRow, {
-            key: entry.alias,
-            entry,
-            busy: busy === entry.alias,
-            rate: entry.progress?.state === 'running' ? rateText(entry) : null,
-            onDownload: download,
-            onCancel: cancel,
-          }),
-        ),
         noticeBar,
       )
     }
 
-    /**
-     * Relay tab: point the plugin at any OpenAI-compatible endpoint and let the
-     * Host write the provider row. Both the config write and the credential
-     * write go through DSH services, so the new models appear in the picker
-     * without a restart.
-     */
-    function RelayTab() {
-      const [url, setUrl] = React.useState('')
-      const [id, setId] = React.useState('myendpoint')
-      const [key, setKey] = React.useState('')
-      const [busy, setBusy] = React.useState(false)
-      const [result, setResult] = React.useState(null)
 
-      React.useEffect(() => {
-        let alive = true
-        void call({ op: 'status' }).then((next) => {
-          if (!alive || !next?.relayUrl) return
-          // Prefill only: whatever the user already typed wins.
-          setUrl((current) => current || next.relayUrl)
-        })
-        return () => { alive = false }
-      }, [])
-
-      const submit = () => {
-        if (busy) return
-        setBusy(true)
-        setResult(null)
-        void call({ op: 'connect', url, id, key }).then((next) => {
-          setBusy(false)
-          setResult(next)
-          if (next?.ok) setKey('')
-        })
-      }
-
-      const inputStyle = { ...css.tierInput, width: 'auto', height: '32px', fontSize: '13px' }
-      const field = (label, input, hint) =>
-        h('div', { style: { marginBottom: '10px' } },
-          h('div', { style: { ...css.mono, marginBottom: '4px' } }, label),
-          input,
-          hint ? h('div', { style: { ...css.mono, marginTop: '4px', marginBottom: 0 } }, hint) : null,
-        )
-
-      const verifyLine = !result?.ok ? null : result.verified
-        ? h('div', { style: { color: 'var(--dsw-alias-label-success, #16a34a)', marginBottom: '6px' } },
-            `验证通过：${result.verified.model} → “${result.verified.reply}”（${result.verified.ms} ms${result.verified.tokens ? `，${result.verified.tokens} tokens` : ''}）`,
-          )
-        : result.verifyError
-          ? h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginBottom: '6px' } },
-              `模型表已写入，但验证失败：${result.verifyError}`,
-            )
-          : null
-
-      const keptLine = !result?.ok || !result.keptFields?.length ? null
-        : h('div', { style: { ...css.mono, marginBottom: '4px' } },
-            `保留了旧配置里的 ${result.keptFields.join('、')}`,
-          )
-
-      const outcome = !result ? null : result.ok
-        ? h('div', { style: { marginTop: '12px' } },
-            h('div', { style: { color: 'var(--dsw-alias-label-success, #16a34a)', marginBottom: '6px' } },
-              `已接入 ${result.models} 个模型（端点列出 ${result.total} 条，跳过 ${result.dropped} 条非对话模型）`,
-            ),
-            verifyLine,
-            keptLine,
-            h('div', { style: { ...css.mono, marginBottom: 0 } },
-              `供应商 ${result.id} · ${result.baseURL}`,
-              h('br'),
-              `密钥变量 ${result.keyEnv}${result.keyStored ? '（已写入凭据库）' : '（未填写，沿用已有凭据）'}`,
-              h('br'),
-              '模型菜单里已经可以选了，不需要重启。',
-            ),
-          )
-        : h('div', { style: { color: 'var(--dsw-alias-label-error, #dc2626)', marginTop: '12px' } },
-            String(result.error ?? '接入失败'),
-          )
-
-      return h('div', null,
-        h('div', { style: { ...css.mono, marginBottom: '12px' } },
-          '把一个 OpenAI 兼容端点写成供应商：读它的 /models，过滤非对话模型，写入 llm-pi-ai，保存密钥，再打一次真实对话确认能用。',
-        ),
-        field('地址', h('input', {
-          value: url,
-          placeholder: 'https://api.example.com/v1',
-          onChange: (event) => setUrl(event.target.value),
-          onKeyDown: (event) => { if (event.key === 'Enter') submit() },
-          style: inputStyle,
-        }), '不带 /v1 也可以，插件会补上。'),
-        field('供应商 id', h('input', {
-          value: id,
-          placeholder: 'myendpoint',
-          onChange: (event) => setId(event.target.value),
-          style: inputStyle,
-        }), '写进配置的键名；密钥变量自动取 <ID>_API_KEY。'),
-        field('密钥', h('input', {
-          value: key,
-          type: 'password',
-          placeholder: '留空则沿用凭据库里已有的 <ID>_API_KEY',
-          onChange: (event) => setKey(event.target.value),
-          onKeyDown: (event) => { if (event.key === 'Enter') submit() },
-          style: inputStyle,
-        }), '只写进凭据库，配置文件里只出现变量名。'),
-        h('button', { style: css.btn(true), disabled: busy, onClick: submit },
-          busy ? '正在接入…' : '接入',
-        ),
-        outcome,
-      )
-    }
-
+    /** The panel root. */
     /** The panel root. */
     function LocalModelsPanel() {
       const [tab, setTab] = React.useState('installed')
       return h('div', { style: css.page },
         h('div', { style: css.title }, '本地模型'),
-        h('div', { style: css.subtitle }, '管理本地模型：在市场里下载，或用「添加」选一个已有文件；也可以在「中转站」里接入云端接口。'),
+        h('div', { style: css.subtitle }, '管理本地模型：搜索并下载 GGUF，或用「添加」选一个已有文件。'),
         h('div', { style: css.tabs },
           h('button', {
             style: css.tab(tab === 'installed'),
@@ -1621,13 +1433,9 @@ window.__ModuleLoader__.load({
             style: css.tab(tab === 'market'),
             onClick: () => setTab('market'),
           }, '市场'),
-          h('button', {
-            style: css.tab(tab === 'relay'),
-            onClick: () => setTab('relay'),
-          }, '中转站'),
         ),
         h('div', { style: css.body },
-          tab === 'relay' ? h(RelayTab) : tab === 'installed' ? h(InstalledTab) : h(MarketTab),
+          tab === 'market' ? h(MarketTab) : h(InstalledTab),
         ),
       )
     }

@@ -68,9 +68,6 @@ const DEFAULTS = {
   // Hugging Face access token, only needed for gated or private repositories.
   // $HF_TOKEN / $HUGGING_FACE_HUB_TOKEN are read when this is empty.
   hfToken: '',
-  // Default relay for the panel's one-click provider setup. Empty disables the
-  // prefill but the field stays usable.
-  relayUrl: '',
   threads: 8,
   startupTimeoutMs: 180000,
   // Attach a matching vision projector automatically. It costs the same VRAM
@@ -85,49 +82,7 @@ const DEFAULTS = {
 /** Extensions offered in the browser and accepted by `add`. */
 const MODEL_EXTENSIONS = ['.gguf']
 
-/**
- * Ids that a chat-completions endpoint lists but that no chat turn can use:
- * embeddings, rerankers, speech, and image/video generators. A relay publishes
- * all of them from the same catalogue, so the picker has to drop them by name.
- */
-const NON_CHAT_MODEL = /embed|rerank|tts|asr|whisper|sdxl|flux|lyria|bge|clip|cosyvoice|sensevoice|image|audio|video/i
 
-/**
- * Downloadable models, mirror-first.
- *
- * `bytes` is the published `x-linked-size`: a finished `.part` is verified
- * against it instead of trusted, and a mismatch keeps the partial file so the
- * next attempt resumes. The table is the same one install.sh offers, so the
- * panel and the installer never disagree.
- */
-const CATALOG = `
-qwen3-0.6b|unsloth/Qwen3-0.6B-GGUF|Qwen3-0.6B-Q4_K_M.gguf|396705472|0.4 GB · 最快，用于验证链路
-qwen3-1.7b|unsloth/Qwen3-1.7B-GGUF|Qwen3-1.7B-Q4_K_M.gguf|1107409472|1.1 GB · 通用小模型
-qwen3-4b|unsloth/Qwen3-4B-GGUF|Qwen3-4B-Q4_K_M.gguf|2497281312|2.5 GB · 推荐起步
-qwen3-8b|unsloth/Qwen3-8B-GGUF|Qwen3-8B-Q4_K_M.gguf|5027784512|5.0 GB · 8 GB 内存可跑
-qwen3-14b|unsloth/Qwen3-14B-GGUF|Qwen3-14B-Q4_K_M.gguf|9001753984|9.0 GB · 需 16 GB 内存
-qwen3-32b|unsloth/Qwen3-32B-GGUF|Qwen3-32B-Q4_K_M.gguf|19762150048|19.8 GB · 需 32 GB 内存
-qwen3-30b-a3b|unsloth/Qwen3-30B-A3B-GGUF|Qwen3-30B-A3B-Q4_K_M.gguf|18556686912|18.6 GB · MoE，激活 3B
-qwen2.5-0.5b|Qwen/Qwen2.5-0.5B-Instruct-GGUF|qwen2.5-0.5b-instruct-q4_k_m.gguf|491400032|0.5 GB
-qwen2.5-1.5b|Qwen/Qwen2.5-1.5B-Instruct-GGUF|qwen2.5-1.5b-instruct-q4_k_m.gguf|1117320736|1.1 GB
-qwen2.5-3b|Qwen/Qwen2.5-3B-Instruct-GGUF|qwen2.5-3b-instruct-q4_k_m.gguf|2104932768|2.1 GB
-qwen2.5-7b|bartowski/Qwen2.5-7B-Instruct-GGUF|Qwen2.5-7B-Instruct-Q4_K_M.gguf|4683074240|4.7 GB
-qwen2.5-coder-1.5b|bartowski/Qwen2.5-Coder-1.5B-Instruct-GGUF|Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf|986048800|1.0 GB · 写代码
-qwen2.5-coder-7b|Qwen/Qwen2.5-Coder-7B-Instruct-GGUF|qwen2.5-coder-7b-instruct-q4_k_m.gguf|4683073536|4.7 GB · 写代码
-qwen2.5-coder-14b|bartowski/Qwen2.5-Coder-14B-Instruct-GGUF|Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf|8988111072|9.0 GB · 写代码
-deepseek-r1-qwen-1.5b|bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF|DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf|1117320800|1.1 GB · 带推理
-deepseek-r1-qwen-7b|bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF|DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf|4683073504|4.7 GB · 带推理
-deepseek-r1-0528-qwen3-8b|unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF|DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf|5027785216|5.0 GB · 带推理
-llama-3.2-1b|bartowski/Llama-3.2-1B-Instruct-GGUF|Llama-3.2-1B-Instruct-Q4_K_M.gguf|807694464|0.8 GB
-llama-3.2-3b|bartowski/Llama-3.2-3B-Instruct-GGUF|Llama-3.2-3B-Instruct-Q4_K_M.gguf|2019377696|2.0 GB
-gemma-2-2b|bartowski/gemma-2-2b-it-GGUF|gemma-2-2b-it-Q4_K_M.gguf|1708582752|1.7 GB
-gemma-3-4b|unsloth/gemma-3-4b-it-GGUF|gemma-3-4b-it-Q4_K_M.gguf|2489894016|2.5 GB · 多模态
-phi-4-mini|bartowski/microsoft_Phi-4-mini-instruct-GGUF|microsoft_Phi-4-mini-instruct-Q4_K_M.gguf|2491874688|2.5 GB
-mistral-7b-v0.3|bartowski/Mistral-7B-Instruct-v0.3-GGUF|Mistral-7B-Instruct-v0.3-Q4_K_M.gguf|4372812000|4.4 GB
-`.trim().split('\n').map((line) => {
-  const [alias, repo, file, bytes, note] = line.split('|')
-  return { alias, repo, file, bytes: Number(bytes), note }
-})
 
 /**
  * Candidate URLs for one model, in the order they are tried.
@@ -680,13 +635,6 @@ export function apply(ctx, config = {}) {
     return { ok: true, file: name, total: job.total }
   }
 
-  /** Download one built-in catalog alias. */
-  const downloadModel = (alias) => {
-    const entry = CATALOG.find((item) => item.alias === alias)
-    if (!entry) return { ok: false, error: `未知模型：${alias}` }
-    return downloadEntry(entry)
-  }
-
   /** Search Hugging Face for GGUF repositories (mirror-first). */
   const hfSearch = async (args) => {
     const query = String(args.query ?? '').trim()
@@ -725,53 +673,26 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  /** Catalog with per-entry download state, plus the mirror order in use. */
-  const catalogView = async () => {
-    const onDisk = new Set()
-    try {
-      for (const name of await readdir(storeDir)) onDisk.add(name)
-    } catch {
-      // A missing store directory simply means nothing is downloaded yet.
-    }
-    const state = load()
-    const registered = new Set(state.models.map((m) => basename(m.path)))
-    return {
-      ok: true,
-      modelsDir: storeDir,
-      mirrors: mirrorUrls('OWNER/REPO', 'FILE'),
-      entries: CATALOG.map((entry) => {
-        const live = downloads.get(entry.alias)
-        return {
-          alias: entry.alias,
-          repo: entry.repo,
-          file: entry.file,
-          bytes: entry.bytes,
-          note: entry.note,
-          downloaded: onDisk.has(entry.file),
-          registered: registered.has(entry.file),
-          progress: live
-            ? {
-                state: live.state,
-                received: live.received,
-                total: live.total,
-                error: live.error,
-                url: live.url,
-              }
-            : null,
-        }
-      }),
-      // Arbitrary Hugging Face downloads are not catalog rows, so their live
-      // state is reported separately and the client joins on the alias.
-      jobs: [...downloads.values()].map((job) => ({
-        alias: job.alias,
-        state: job.state,
-        received: job.received,
-        total: job.total,
-        error: job.error,
-        url: job.url,
-      })),
-    }
-  }
+  /**
+   * Everything the market tab needs that is not a model list: where downloads
+   * land, the mirror order in use, and the live state of any transfer.
+   *
+   * The built-in 23-row catalog was removed. It only drifted from reality as
+   * upstream repos moved, and searching Hugging Face covers the same ground
+   * without a table to maintain.
+   */
+  const marketInfo = () => ({
+    ok: true,
+    modelsDir: storeDir,
+    mirrors: mirrorUrls('OWNER/REPO', 'FILE'),
+    jobs: [...downloads.values()].map((job) => ({
+      alias: job.alias,
+      state: job.state,
+      received: job.received,
+      total: job.total,
+      error: job.error,
+    })),
+  })
 
   // ---- process control ------------------------------------------------
 
@@ -1358,195 +1279,6 @@ export function apply(ctx, config = {}) {
 
   // ---- provider registration -----------------------------------------
 
-  // ---- relay / provider onboarding ------------------------------------
-
-  /**
-   * Normalize an endpoint root so both `https://host/relay` and
-   * `https://host/relay/` reach `https://host/relay/v1`.
-   */
-  const endpointBase = (raw) => {
-    let text = String(raw ?? '').trim()
-    if (!text) throw new Error('请填写端点地址，例如 https://api.example.com/v1')
-    if (!/^https?:\/\//i.test(text)) text = `https://${text}`
-    text = text.replace(/\/+$/, '')
-    if (!/\/v1$/i.test(text)) text += '/v1'
-    return text
-  }
-
-  /**
-   * Provider ids address credential records, so they follow the record
-   * grammar: lowercase and hyphen-separated.
-   */
-  const providerIdOf = (raw) => {
-    const id = String(raw ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
-    if (!id) throw new Error('供应商 id 不能为空，示例：myendpoint')
-    return id
-  }
-
-  /** Read the endpoint's model catalogue. Public relays answer without a key. */
-  const fetchEndpointModels = async (base, key, timeoutMs = 20000) => {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
-    try {
-      const response = await fetch(`${base}/models`, {
-        headers: { accept: 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
-        signal: controller.signal,
-      })
-      const text = await response.text()
-      if (!response.ok) {
-        const hint = response.status === 401 || response.status === 403
-          ? '（这个端点需要密钥，请在「密钥」里填写，或先写进凭据库）'
-          : ` ${text.slice(0, 120)}`
-        throw new Error(`拉取模型清单失败：HTTP ${response.status}${hint}`)
-      }
-      let body
-      try {
-        body = JSON.parse(text)
-      } catch {
-        throw new Error(`拉取模型清单失败：${base}/models 返回的不是 JSON（这个地址不是 OpenAI 兼容端点？）`)
-      }
-      const list = Array.isArray(body) ? body : body?.data
-      if (!Array.isArray(list)) throw new Error('模型清单里没有 data 数组')
-      return list.map((item) => String(item?.id ?? '').trim()).filter(Boolean)
-    } finally {
-      clearTimeout(timer)
-    }
-  }
-
-  /**
-   * One short chat turn against the endpoint, so "connected" means "answered",
-   * not "the model list parsed". Throws on any non-2xx or empty reply.
-   */
-  const verifyEndpoint = async (base, key, model, timeoutMs = 30000) => {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
-    const started = Date.now()
-    try {
-      const response = await fetch(`${base}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${key}`,
-        },
-        body: JSON.stringify({
-          model,
-          messages: [{ role: 'user', content: '只回复两个字：在线' }],
-          // Reasoning models spend the whole budget on thinking and then answer
-          // nothing, which the relay reports as "neither text nor tool calls".
-          // 64 leaves room for the thinking block plus a short reply.
-          max_tokens: 64,
-          stream: false,
-        }),
-        signal: controller.signal,
-      })
-      const text = await response.text()
-      if (!response.ok) throw new Error(`HTTP ${response.status} ${text.slice(0, 120)}`)
-      const body = JSON.parse(text)
-      const message = body?.choices?.[0]?.message ?? {}
-      const reply = String(message.content ?? '').trim()
-        || String(message.reasoning_content ?? message.reasoning ?? '').trim()
-        || (message.tool_calls?.length ? '(tool call)' : '')
-      if (!reply) throw new Error('返回内容为空')
-      return { model, reply: reply.slice(0, 40), ms: Date.now() - started, tokens: body?.usage?.total_tokens ?? null }
-    } finally {
-      clearTimeout(timer)
-    }
-  }
-
-  /**
-   * Turn any OpenAI-compatible endpoint into a provider row, live.
-   *
-   * The config editor applies the write to the running profile, and the
-   * credential service notifies `llm-pi-ai`, so the models show up in the
-   * picker without restarting DSH. The key is written to the credential store
-   * under `<ID>_API_KEY` and only that name lands in the config file.
-   */
-  const connectProvider = async (args) => {
-    const editor = ctx.get('configEditor')
-    if (!editor) return { ok: false, error: '这个 profile 没有配置编辑器，无法接入供应商' }
-    const target = editor.entries().find((entry) => entry.options?.id === 'llm-pi-ai')
-    if (!target) return { ok: false, error: '找不到 llm-pi-ai 配置行，无法接入供应商' }
-
-    const base = endpointBase(args.url || cfg.relayUrl)
-    const id = providerIdOf(args.id || 'relay')
-    const keyEnv = `${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
-    const credentials = ctx.get('credentials')
-    const typed = String(args.key ?? '').trim()
-
-    if (typed) {
-      if (!credentials) return { ok: false, error: '这个 profile 没有凭据服务，无法保存密钥' }
-      try {
-        await credentials.set(keyEnv, typed)
-      } catch (error) {
-        return { ok: false, error: `写入凭据库失败：${String(error?.message ?? error)}` }
-      }
-    }
-    // resolve() may hand back the secret directly or a descriptor wrapping it.
-    const resolved = credentials?.resolve ? await credentials.resolve(keyEnv) : undefined
-    const stored = typed || (typeof resolved === 'string' ? resolved : resolved?.value) || ''
-
-    const all = await fetchEndpointModels(base, stored)
-    const chat = all.filter((model) => !NON_CHAT_MODEL.test(model))
-    const max = Number(args.max) || 0
-    const picked = max > 0 ? chat.slice(0, max) : chat
-    if (!picked.length) return { ok: false, error: `${base} 上没有可用的对话模型` }
-    const models = picked.map((model) => ({ id: model, name: model }))
-
-    // Replace the identity fields but keep whatever else the row carries:
-    // retryPolicy, headers, compat and context defaults are usually hand-tuned,
-    // and a model-list refresh has no business deleting them.
-    const previous = editor.entries()
-      .find((entry) => entry.options?.id === 'llm-pi-ai')?.value?.providers?.[id] ?? {}
-    const row = {
-      ...previous,
-      displayName: String(args.name || id),
-      apiKeyEnv: keyEnv,
-      api: 'openai-completions',
-      baseURL: base,
-      models,
-    }
-    const kept = Object.keys(previous).filter((name) => !['displayName', 'apiKeyEnv', 'api', 'baseURL', 'models'].includes(name))
-
-    await editor.edit(target, (current) => ({
-      ...(current ?? {}),
-      providers: {
-        ...(current?.providers ?? {}),
-        [id]: row,
-      },
-    }))
-
-    // Verify after the write: a failing chat means the row exists but cannot
-    // answer, which is exactly what the caller needs to know.
-    let verified = null
-    const verifyErrors = []
-    if (args.verify !== false && stored) {
-      // A relay fronts many upstreams and any single one can be down; try a few
-      // before calling the whole endpoint broken.
-      for (const candidate of models.slice(0, 4)) {
-        try {
-          verified = await verifyEndpoint(base, stored, candidate.id)
-          break
-        } catch (error) {
-          verifyErrors.push(`${candidate.id}: ${String(error?.message ?? error).slice(0, 80)}`)
-        }
-      }
-    }
-    const verifyError = verified ? '' : verifyErrors.join('; ')
-
-    return {
-      ok: true,
-      id,
-      baseURL: base,
-      keyEnv,
-      keyStored: Boolean(stored),
-      models: models.length,
-      total: all.length,
-      dropped: all.length - chat.length,
-      keptFields: kept,
-      verified,
-      verifyError,
-    }
-  }
 
   /**
    * Write this model into `llm-pi-ai` so it appears in DSH's model picker.
@@ -1953,18 +1685,9 @@ export function apply(ctx, config = {}) {
 
   const dispatch = async ({ op, ...args }) => {
     switch (op) {
-      // ---- downloadable catalog (mirror-first) ----
-      case 'catalog':
-        return catalogView()
 
-      case 'download':
-        if (typeof args.alias !== 'string' || !args.alias) {
-          return { ok: false, error: 'alias required' }
-        }
-        return downloadModel(args.alias)
-
-      case 'connect':
-        return connectProvider(args)
+      case 'market':
+        return marketInfo()
 
       case 'hfSearch':
         return hfSearch(args)
@@ -2537,8 +2260,6 @@ export function apply(ctx, config = {}) {
           // Why the last launch-parameter derivation failed, per model. Without
           // it the panel could only say "cannot start" and never why.
           launchFailures: Object.fromEntries(launchFailures),
-          // Prefill for the panel's relay tab, so the address lives in one place.
-          relayUrl: cfg.relayUrl,
           lanAddresses,
           // Keys are shown once, on generation. The card needs to know whether
           // one exists, not what it is.
