@@ -391,6 +391,10 @@ extract_asset() {
 }
 
 install_server() {
+  if [ "$DRY_RUN" = 1 ]; then
+    say "  [dry-run] 将下载 llama.cpp 构建 $BUILD（后端 $(resolve_backend)）并解压到 $BIN_DIR"
+    return 0
+  fi
   local backend
   backend=$(resolve_backend)
   say "目标平台 $OS/$ARCH，后端 $backend，llama.cpp 构建 $BUILD"
@@ -502,6 +506,10 @@ model_url_candidates() {
 download_file() {
   local url="$1" out="$2" expected="${3:-0}"
   local part="$out.part"
+  if [ "$DRY_RUN" = 1 ]; then
+    printf "    [dry-run] 下载 %s -> %s\n" "$url" "$out"
+    return 0
+  fi
   mkdir -p -- "$(dirname -- "$out")"
   # 只在交互式终端画进度条，否则日志里会塞满上千行井号。
   local quiet="-sS"
@@ -529,6 +537,11 @@ download_model() {
   local repo="$1" file="$2" expected="${3:-0}"
   local dir="$STORE_DIR/models"
   local dest="$dir/$file"
+  if [ "$DRY_RUN" = 1 ]; then
+    say "  [dry-run] 将下载 $repo/$file 到 $dest" >&2
+    printf "%s" "$dest"
+    return 0
+  fi
   mkdir -p -- "$dir"
   if [ -f "$dest" ] && [ "$FORCE" = 0 ]; then
     ok "模型已存在：$dest" >&2

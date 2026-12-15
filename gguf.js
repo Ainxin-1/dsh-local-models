@@ -25,7 +25,7 @@ const T = {
 const PROJECTOR_ARCHS = new Set(['clip', 'mtmd', 'mmproj'])
 
 /** Architectures that are embedding models rather than chat models. */
-const EMBEDDING_ARCHS = new Set(['bert', 'nomic-bert', 'jina-bert-v2', 'mpt'])
+const EMBEDDING_ARCHS = new Set(['bert', 'nomic-bert', 'jina-bert-v2'])
 
 /** Largest metadata string we will accept; guards against a corrupt length. */
 const MAX_STRING = 64 * 1024 * 1024
@@ -138,14 +138,21 @@ async function readValue(r, type) {
         throw new Error(`implausible array count ${count}`)
       }
       const head = []
+      let max = null
       for (let i = 0; i < count; i += 1) {
         const value = await readValue(r, elemType)
+        const numeric = typeof value === 'number'
+          ? value
+          : value && typeof value === 'object' && value.kind === 'array'
+            ? value.max
+            : null
+        if (Number.isFinite(numeric) && (max === null || numeric > max)) max = numeric
         // Sampling the head keeps arrays of strings cheap to skip.
         if (i < 8 && (typeof value === 'number' || typeof value === 'boolean')) {
           head.push(value)
         }
       }
-      return { kind: 'array', count, head }
+      return { kind: 'array', count, head, max }
     }
     default:
       throw new Error(`unknown GGUF value type ${type}`)
@@ -158,6 +165,18 @@ function pick(meta, ...keys) {
     if (meta[key] !== undefined) return meta[key]
   }
   return undefined
+}
+
+/** Read a numeric scalar, or the largest value of a per-layer numeric array. */
+function pickNumber(meta, ...keys) {
+  const value = pick(meta, ...keys)
+  if (typeof value === 'number') return value
+  if (value && typeof value === 'object' && value.kind === 'array' && Number.isFinite(value.max)) {
+    return value.max
+  }
+  return value && typeof value === 'object' && value.kind === 'array' && value.head?.length
+    ? Math.max(...value.head)
+    : null
 }
 
 /**
@@ -206,17 +225,19 @@ export async function readGguf(path) {
 
     const arch = meta['general.architecture'] ?? 'unknown'
     const layerCount = pick(meta, `${arch}.block_count`)
-    const headCount = pick(meta, `${arch}.attention.head_count`)
+    const headCount = pickNumber(meta, `${arch}.attention.head_count`)
     const kvHeadsRaw = pick(meta, `${arch}.attention.head_count_kv`)
-    const keyLength = pick(meta, `${arch}.attention.key_length`)
-    const valueLength = pick(meta, `${arch}.attention.value_length`)
+    const keyLength = pickNumber(meta, `${arch}.attention.key_length`)
+    const valueLength = pickNumber(meta, `${arch}.attention.value_length`)
     const interval = pick(meta, `${arch}.full_attention_interval`)
     const experts = pick(meta, `${arch}.expert_count`)
 
     let kvHeadCount = kvHeadsRaw
     if (kvHeadCount && typeof kvHeadCount === 'object' && kvHeadCount.kind === 'array') {
       // Per-layer values: the largest keeps the estimate on the safe side.
-      kvHeadCount = kvHeadCount.head.length ? Math.max(...kvHeadCount.head) : null
+      kvHeadCount = Number.isFinite(kvHeadCount.max)
+        ? kvHeadCount.max
+        : kvHeadCount.head.length ? Math.max(...kvHeadCount.head) : null
     }
 
     const kvLayerCount =

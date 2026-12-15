@@ -6,6 +6,10 @@ window.__ModuleLoader__.load({
 
     const API = '/local-models/api'
     const PANEL_ID = 'local-models'
+    // Server-side model startup defaults to 180s and may be configured higher;
+    // a shorter client timeout leaves the UI reporting an error while the
+    // model is still loading. Keep this comfortably above the server budget.
+    const REQUEST_TIMEOUT_MS = 10 * 60 * 1000
 
     // ---- bridge -------------------------------------------------------
 
@@ -22,7 +26,7 @@ window.__ModuleLoader__.load({
         body: JSON.stringify(req),
         // A request that never settles would pin every control it disabled, so
         // give up well past the slowest real operation (a model reload).
-        signal: AbortSignal.timeout(120000),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       }).then(async (res) => {
         const text = await res.text().catch(() => '')
         try {

@@ -10,7 +10,7 @@
  * extra argv, binary auto-discovery, and a CPU-only fallback.
  */
 
-import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, createWriteStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { readFile, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
@@ -94,10 +94,12 @@ const MODEL_EXTENSIONS = ['.gguf']
 function mirrorUrls(repo, file) {
   const urls = []
   const endpoint = (process.env.HF_ENDPOINT ?? '').trim().replace(/\/+$/, '')
-  if (endpoint) urls.push(`${endpoint}/${repo}/resolve/main/${file}`)
-  urls.push(`https://hf-mirror.com/${repo}/resolve/main/${file}`)
-  urls.push(`https://modelscope.cn/models/${repo}/resolve/master/${file}`)
-  urls.push(`https://huggingface.co/${repo}/resolve/main/${file}`)
+  const repoPath = String(repo).split('/').map(encodeURIComponent).join('/')
+  const filePath = String(file).split('/').map(encodeURIComponent).join('/')
+  if (endpoint) urls.push(`${endpoint}/${repoPath}/resolve/main/${filePath}`)
+  urls.push(`https://hf-mirror.com/${repoPath}/resolve/main/${filePath}`)
+  urls.push(`https://modelscope.cn/models/${repoPath}/resolve/master/${filePath}`)
+  urls.push(`https://huggingface.co/${repoPath}/resolve/main/${filePath}`)
   return [...new Set(urls)]
 }
 
@@ -119,6 +121,28 @@ function hfApiBases() {
 function hfAuthHeader(cfg) {
   const token = (cfg.hfToken || process.env.HF_TOKEN || process.env.HUGGING_FACE_HUB_TOKEN || '').trim()
   return token ? { authorization: `Bearer ${token}` } : {}
+}
+
+/**
+ * Send the HF token only to the upstream host or a user-configured endpoint.
+ * Mirrors do not need to receive a gated repository's credential.
+ */
+function downloadAuthHeader(cfg, url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase()
+    const allowed = new Set(['huggingface.co'])
+    const endpoint = (process.env.HF_ENDPOINT ?? '').trim()
+    if (endpoint) {
+      try {
+        allowed.add(new URL(endpoint).hostname.toLowerCase())
+      } catch {
+        /* ignore a malformed HF_ENDPOINT */
+      }
+    }
+    return allowed.has(host) ? hfAuthHeader(cfg) : {}
+  } catch {
+    return {}
+  }
 }
 
 /** GET one API path from the first base that answers. Throws a readable error. */
@@ -155,6 +179,13 @@ function readJson(path, fallback) {
 /** Write JSON with a trailing newline so diffs stay readable. */
 function writeJson(path, value, mode = 0o644) {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode })
+  try {
+    // writeFileSync's mode only applies when creating the file. Tighten an
+    // existing store written by an older build as well.
+    chmodSync(path, mode)
+  } catch {
+    /* chmod is best-effort on platforms without POSIX permissions */
+  }
 }
 
 /** Read a request body as UTF-8 text, bounded. */
@@ -304,7 +335,7 @@ async function findFreePort(start, taken = null) {
  * model is usable. Only `GET /health` returning 200 means requests can be
  * served.
  */
-async function waitReady(port, timeoutMs) {
+async function waitReady(port, timeoutMs, child = null) {
   const deadline = Date.now() + timeoutMs
   const probe = () => new Promise((resolve) => {
     const req = httpGet(`http://127.0.0.1:${port}/health`, (res) => {
@@ -316,10 +347,21 @@ async function waitReady(port, timeoutMs) {
   })
 
   while (Date.now() < deadline) {
-    if (await probe()) return true
-    await new Promise((resolve) => setTimeout(resolve, 1000))
+    if (child?.error) return { ok: false, error: child.error }
+    if (child?.proc && (child.proc.exitCode !== null || child.proc.signalCode !== null)) {
+      return { ok: false, exited: true, exitCode: child.proc.exitCode, signal: child.proc.signalCode }
+    }
+    if (await probe()) {
+      if (child?.error) return { ok: false, error: child.error }
+      if (child?.proc && (child.proc.exitCode !== null || child.proc.signalCode !== null)) {
+        return { ok: false, exited: true, exitCode: child.proc.exitCode, signal: child.proc.signalCode }
+      }
+      return { ok: true }
+    }
+    const remaining = deadline - Date.now()
+    if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(1000, remaining)))
   }
-  return false
+  return { ok: false, timedOut: true }
 }
 
 /**
@@ -410,9 +452,13 @@ async function detectHardware() {
     const totalMiB = Number.parseInt(total, 10)
     if (Number.isFinite(totalMiB) && totalMiB > 0) {
       const freeMiB = Number.parseInt(free, 10)
+      const budgetMiB = Number.isFinite(freeMiB) ? freeMiB : totalMiB
       return {
-        vramMiB: totalMiB,
+        // Everything downstream treats vramMiB as spendable budget. For NVIDIA
+        // that is the currently free memory, not the card's total capacity.
+        vramMiB: budgetMiB,
         freeMiB: Number.isFinite(freeMiB) ? freeMiB : null,
+        totalMiB,
         source: 'nvidia-smi',
         name: name || 'NVIDIA GPU',
         backend: 'cuda',
@@ -486,7 +532,7 @@ function resolveServerExe(cfg, storeDir) {
   }
   for (const candidate of candidates) {
     try {
-      if (existsSync(candidate)) return candidate
+      if (existsSync(candidate) && statSync(candidate).isFile()) return candidate
     } catch {
       /* an unreadable PATH entry is not an error */
     }
@@ -538,13 +584,25 @@ export function apply(ctx, config = {}) {
       await unlink(part).catch(() => {})
       offset = 0
     }
+    if (entry.bytes > 0 && offset === entry.bytes) return
 
-    const headers = offset > 0 ? { range: `bytes=${offset}-` } : {}
+    const headers = {
+      ...(offset > 0 ? { range: `bytes=${offset}-` } : {}),
+      ...downloadAuthHeader(cfg, url),
+    }
     const res = await fetch(url, { headers, redirect: 'follow', signal: job.controller.signal })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     // 206 means the range was honoured; 200 with a Range header means the
     // server ignored it and is resending from byte zero.
     const append = offset > 0 && res.status === 206
+    if (append) {
+      const rangeHeader = res.headers.get('content-range') ?? ''
+      const start = /^bytes\s+(\d+)-/.exec(rangeHeader)
+      if (!start || Number.parseInt(start[1], 10) !== offset) {
+        if (res.body) await res.body.cancel().catch(() => {})
+        throw new Error('服务器返回的断点范围不正确')
+      }
+    }
     if (!append) offset = 0
 
     job.received = offset
@@ -702,9 +760,24 @@ export function apply(ctx, config = {}) {
   /** Why the last launch-parameter derivation failed, per model id. */
   const launchFailures = new Map()
 
+  /** Hardware probes spawn external tools; keep status polling cheap. */
+  let hardwareCache = null
+  let hardwareCacheAt = 0
+  const cachedHardware = async (maxAgeMs = 15000) => {
+    const now = Date.now()
+    if (!hardwareCache || now - hardwareCacheAt >= maxAgeMs) {
+      hardwareCache = await detectHardware()
+      hardwareCacheAt = Date.now()
+    }
+    return hardwareCache
+  }
+
   /** Launch configuration for one model: derived once, then remembered. */
   const launchParams = async (model, force = false) => {
-    if (model.launch && !force) return model.launch
+    if (model.launch && !force) {
+      launchFailures.delete(model.id)
+      return model.launch
+    }
     const info = await readGguf(model.path)
     if (info.error) {
       launchFailures.set(model.id, info.error)
@@ -714,7 +787,7 @@ export function apply(ctx, config = {}) {
     // A configured budget wins: on some drivers the probe is simply wrong, and
     // the user is the only one who knows what the card can hold.
     const vramMiB = cfg.vramOverrideMiB > 0 ? cfg.vramOverrideMiB : hardware?.vramMiB
-    if (!vramMiB) {
+    if (vramMiB == null || !Number.isFinite(vramMiB)) {
       launchFailures.set(model.id, '探测不到可用的显存或内存预算')
       return null
     }
@@ -729,6 +802,12 @@ export function apply(ctx, config = {}) {
     let mmprojAvailable = null
     {
       const companions = await companionFiles(model.path, info)
+      if (companions.shardsComplete === false) {
+        const missing = companions.problems.find((problem) => problem.includes('分片'))
+          ?? '模型分片不完整，缺少必要的分片文件'
+        launchFailures.set(model.id, missing)
+        return null
+      }
       const usable = companions.projector.find((p) => p.matches)
       if (usable) {
         mmprojAvailable = usable.path
@@ -751,6 +830,12 @@ export function apply(ctx, config = {}) {
     // `--ctx-size undefined`, which llama-server reported as a parse error far
     // from the cause, so the values are validated here instead of trusted.
     const contextSize = Number(model.contextSize ?? plan.contextSize)
+    let speculative = plan.speculative === true
+    const speculativeCap = plan.speculativeCap ?? null
+    if (speculative && speculativeCap && contextSize > speculativeCap) {
+      speculative = false
+      model.speculative = false
+    }
     const kvType = KV_TYPES.includes(plan.kvType) ? plan.kvType : 'f16'
     const requestedLayers = Number.isInteger(cfg.gpuLayers)
       ? cfg.gpuLayers
@@ -786,8 +871,11 @@ export function apply(ctx, config = {}) {
       // Carried from the plan so `buildArgv` can gate the spec flag on the
       // file's own capability, and the panel knows whether to offer the switch.
       hasDraftHead: plan.hasDraftHead === true || info.hasDraftHead === true,
-      speculative: plan.speculative === true,
-      speculativeContext: plan.speculativeContext ?? null,
+      speculative,
+      speculativeCap: speculative ? speculativeCap : null,
+      speculativeContext: speculative
+        ? Math.min(contextSize, speculativeCap ?? contextSize)
+        : null,
     }
   }
 
@@ -821,6 +909,11 @@ export function apply(ctx, config = {}) {
       try {
         const keyFile = join(storeDir, `server-${model.id}.keys`)
         writeFileSync(keyFile, `${apiKey}\n`, { encoding: 'utf8', mode: 0o600 })
+        try {
+          chmodSync(keyFile, 0o600)
+        } catch {
+          /* best effort on platforms without POSIX modes */
+        }
         argv.push('--api-key-file', keyFile)
       } catch {
         argv.push('--api-key', apiKey)
@@ -841,8 +934,8 @@ export function apply(ctx, config = {}) {
     // value is the default for models that have not been toggled. Both must
     // agree, and a model without a head never gets the flag — MTP on a plain
     // model was measured at a fifth of its normal speed.
-    const wantSpeculative = (model.speculative ?? cfg.speculativeDecode) === true
-    if (wantSpeculative && launch.hasDraftHead) {
+    const wantSpeculative = launch.speculative === true && launch.hasDraftHead === true
+    if (wantSpeculative) {
       argv.push('--spec-type', 'draft-mtp,ngram-mod')
       // Drafting depth is what decides the context ceiling, so it travels with
       // the spec flag rather than being a free-floating option.
@@ -867,9 +960,11 @@ export function apply(ctx, config = {}) {
 
   /** Kill a child and everything it started. */
   const killTree = (pid) => {
+    if (!Number.isInteger(pid) || pid <= 0) return
     try {
       if (process.platform === 'win32') {
-        spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+        const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+        killer.once('error', () => {})
         return
       }
       // The child is spawned detached, so it leads its own process group: kill
@@ -940,6 +1035,10 @@ export function apply(ctx, config = {}) {
     for (const model of state.models) {
       if (!model.runtime?.pid) continue
       const { pid, port } = model.runtime
+      if (!Number.isInteger(pid) || pid <= 0) {
+        delete model.runtime
+        continue
+      }
       let alive = false
       try {
         process.kill(pid, 0)
@@ -966,7 +1065,7 @@ export function apply(ctx, config = {}) {
         killTree(pid)
         // Wait for the port to be free instead of asking once with a 1 ms
         // budget, which only ever proved the answer was unknowable.
-        if (port) {
+        if (Number.isInteger(port) && port > 0) {
           for (let i = 0; i < 20; i += 1) {
             if (await probePort(port)) break
             await new Promise((resolve) => setTimeout(resolve, 250))
@@ -1018,11 +1117,12 @@ export function apply(ctx, config = {}) {
     }
     if (displaced.length) save(state)
 
-    const launch = await launchParams(model)
+    const launch = await launchParams(model, true)
     if (!launch) {
       return {
         ok: false,
-        error: '这个模型放不进当前显存，或缺少必要的元数据，无法自动启动。',
+        error: launchFailures.get(model.id)
+          ?? '这个模型放不进当前显存，或缺少必要的元数据，无法自动启动。',
       }
     }
     // The record is authoritative for a user preference; a stale cache must not
@@ -1047,7 +1147,8 @@ export function apply(ctx, config = {}) {
         return { ok: false, error: `端口 ${port} 仍被占用，重启取消` }
       }
     } else if (!port || (await probePort(port))) {
-      port = await findFreePort(cfg.portStart)
+      const taken = new Set(state.models.map((m) => m.port).filter(Boolean))
+      port = await findFreePort(cfg.portStart, taken)
       if (port === null) return { ok: false, error: '找不到可用端口' }
       model.port = port
       save(state)
@@ -1070,11 +1171,27 @@ export function apply(ctx, config = {}) {
       stdio = ['ignore', 'ignore', 'ignore']
     }
 
-    const proc = spawn(serverExe, buildArgv(model, launch, port), {
-      detached: true,
-      windowsHide: true,
-      stdio,
-    })
+    let proc
+    try {
+      proc = spawn(serverExe, buildArgv(model, launch, port), {
+        detached: true,
+        windowsHide: true,
+        stdio,
+      })
+    } catch (error) {
+      for (const stream of streams) {
+        try {
+          stream.close()
+        } catch {
+          /* already closed */
+        }
+      }
+      return { ok: false, error: `启动 llama-server 失败：${String(error?.message ?? error)}` }
+    }
+    const childState = { proc, error: null }
+    // spawn failures arrive as an EventEmitter 'error'; without a listener
+    // Node treats that as an uncaught exception and takes the whole Host down.
+    proc.once('error', (error) => { childState.error = error })
     proc.unref()
     for (const stream of streams) {
       setTimeout(() => { try { stream.close() } catch { /* already closed */ } }, 2000)
@@ -1097,18 +1214,31 @@ export function apply(ctx, config = {}) {
     state.currentId = model.id
     save(state)
 
-    const ready = await waitReady(port, cfg.startupTimeoutMs)
-    if (!ready) {
+    const ready = await waitReady(port, cfg.startupTimeoutMs, childState)
+    if (!ready.ok) {
       killTree(proc.pid)
-      running.delete(id)
-      delete model.runtime
+      const current = running.get(id)
+      if (current && current.proc === proc) running.delete(id)
+      if (model.runtime?.pid === proc.pid) delete model.runtime
       save(state)
-      const exited = proc.exitCode
+      if (ready.error) {
+        return {
+          ok: false,
+          error: `启动 llama-server 失败：${String(ready.error?.message ?? ready.error)}，详见日志 ${logPath}`,
+        }
+      }
+      if (ready.exited) {
+        const detail = ready.exitCode !== null
+          ? `code ${ready.exitCode}`
+          : `signal ${ready.signal ?? 'unknown'}`
+        return {
+          ok: false,
+          error: `llama-server 启动后退出（${detail}），详见日志 ${logPath}`,
+        }
+      }
       return {
         ok: false,
-        error: exited === null
-          ? `等待 ${Math.round(cfg.startupTimeoutMs / 1000)} 秒仍未就绪，详见日志 ${logPath}`
-          : `llama-server 启动后退出（code ${exited}），详见日志 ${logPath}`,
+        error: `等待 ${Math.round(cfg.startupTimeoutMs / 1000)} 秒仍未就绪，详见日志 ${logPath}`,
       }
     }
 
@@ -1173,7 +1303,10 @@ export function apply(ctx, config = {}) {
     try {
       names = await readdir(dir)
     } catch {
-      return { projector: [], shards: [], adapters: [], problems: [] }
+      return {
+        projector: [], shards: [], adapters: [], problems: [],
+        shardsComplete: !(mainInfo.splitCount > 1),
+      }
     }
 
     const projector = []
@@ -1240,7 +1373,8 @@ export function apply(ctx, config = {}) {
 
     // Shard completeness: a declared split must be fully present.
     const declared = mainInfo.splitCount
-    if (declared && shards.length + 1 !== declared) {
+    const shardsComplete = !declared || shards.length + 1 === declared
+    if (!shardsComplete) {
       problems.push(`这是 ${declared} 分片的模型，目前只找到 ${shards.length + 1} 个文件，缺片无法启动。`)
     }
 
@@ -1253,7 +1387,7 @@ export function apply(ctx, config = {}) {
       return x.name.length - y.name.length
     })
 
-    return { projector, shards, adapters, problems }
+    return { projector, shards, adapters, problems, shardsComplete }
   }
 
   /** Escape a literal string for use inside a RegExp. */
@@ -1298,6 +1432,9 @@ export function apply(ctx, config = {}) {
 
     // Provider ids follow the record grammar: lowercase, hyphen-separated.
     const providerId = `local-${model.id.replace(/_/g, '-')}`
+    const routerKey = model.lanAccess && typeof model.apiKey === 'string' && model.apiKey.trim()
+      ? model.apiKey.trim()
+      : 'local'
 
     await editor.edit(target, (current) => {
       const providers = { ...(current?.providers ?? {}) }
@@ -1327,9 +1464,11 @@ export function apply(ctx, config = {}) {
         displayName: '本地模型',
         api: 'openai-completions',
         baseURL: `http://127.0.0.1:${port}/v1`,
-        // pi-ai's OpenAI-compatible path refuses a keyless route, and
-        // llama-server ignores the header, so a placeholder satisfies it.
-        headers: { Authorization: 'Bearer local' },
+        // pi-ai's OpenAI-compatible path refuses a keyless route. When LAN
+        // access is on, llama-server checks this header for every request,
+        // including requests from this machine, so the placeholder would get
+        // a 401. Use the real key in that mode.
+        headers: { Authorization: `Bearer ${routerKey}` },
         compat: {
           supportsDeveloperRole: false,
           maxTokensField: 'max_tokens',
@@ -1444,9 +1583,14 @@ export function apply(ctx, config = {}) {
       const budget = availableBytes - weightsBytes
       if (budget <= 0) return null
       const maxTokens = Math.floor(budget / perToken)
-      const usable = TIERS.filter((tier) => tier <= maxTokens && tier <= nativeCtx)
-      if (usable.length === 0) return null
-      return { kvType, perToken, contextSize: usable[usable.length - 1], maxTokens }
+      const nativeLimit = Math.min(maxTokens, nativeCtx)
+      if (nativeLimit < 512) return null
+      const usable = TIERS.filter((tier) => tier <= nativeLimit)
+      const contextSize = usable.length
+        ? usable[usable.length - 1]
+        // Models trained for less than 4K still deserve a usable launch plan.
+        : Math.max(512, Math.floor(nativeLimit / 512) * 512)
+      return { kvType, perToken, contextSize, maxTokens }
     }
 
     // q4_0 first: on this hardware it reaches a larger context with *more*
@@ -1456,20 +1600,26 @@ export function apply(ctx, config = {}) {
     let chosen = null
     for (const kvType of ladder) {
       const candidate = fitTier(info, kvType, availableBytes)
-      if (candidate && candidate.contextSize >= 8192) {
+      if (candidate) {
         chosen = candidate
         break
       }
     }
 
     if (!chosen) {
-      const shortfallGb = ((weightsBytes + 2 * 1024 ** 3 - availableBytes) / 1024 ** 3).toFixed(1)
+      const shortfallGb = Math.max(
+        0,
+        (weightsBytes + 2 * 1024 ** 3 - availableBytes) / 1024 ** 3,
+      ).toFixed(1)
+      const weightsTooLarge = weightsBytes > availableBytes
       return {
         contextSize: null, kvType: null, gpuLayers: null,
         estimatedVramBytes: null, fitsEntirely: false, tiers: [],
         warnings: [
-          `权重本身约 ${(weightsBytes / 1024 ** 3).toFixed(1)} GB，可用显存约 ${(availableBytes / 1024 ** 3).toFixed(1)} GB，放不下全部层。`,
-          `按实测，部分层留在 CPU 会把速度砍到 1/8 以下。建议换更小的模型，或预留约 ${shortfallGb} GB。`,
+          weightsTooLarge
+            ? `权重本身约 ${(weightsBytes / 1024 ** 3).toFixed(1)} GB，可用显存约 ${(availableBytes / 1024 ** 3).toFixed(1)} GB，放不下全部层。`
+            : `权重约 ${(weightsBytes / 1024 ** 3).toFixed(1)} GB，可用预算约 ${(availableBytes / 1024 ** 3).toFixed(1)} GB，扣除权重后连最小上下文也放不下。`,
+          `按实测，部分层留在 CPU 会把速度砍到 1/8 以下。建议换更小的模型，或增加约 ${shortfallGb} GB 预算。`,
         ],
       }
     }
@@ -1486,6 +1636,7 @@ export function apply(ctx, config = {}) {
     // than "this is over budget". Over-budget tiers now stay visible and carry a
     // warning when chosen.
     const tierList = TIERS.filter((t) => t <= nativeCtx)
+    if (tierList.length === 0 && chosen.contextSize) tierList.push(chosen.contextSize)
 
     // Speculative decoding needs room for the verify pass, and that room grows
     // with context. Rather than carry a number tuned for one model, reserve a
@@ -1504,14 +1655,16 @@ export function apply(ctx, config = {}) {
           const plainCap = Math.floor((availableBytes - weightsBytes) / chosen.perToken)
           const draftingCap = Math.floor(plainCap * 0.95)
           const fitting = TIERS.filter((t) => t <= draftingCap && t <= nativeCtx)
-          return fitting.length ? fitting[fitting.length - 1] : null
+          if (fitting.length) return fitting[fitting.length - 1]
+          const fallback = Math.floor(Math.min(draftingCap, nativeCtx) / 512) * 512
+          return fallback >= 512 ? fallback : null
         })()
     let contextSize = chosen.contextSize
     if (speculativeOn && speculativeCap && contextSize > speculativeCap) {
       contextSize = speculativeCap
       warnings.push(
         `投机解码开启，上下文压到 ${Math.round(speculativeCap / 1024)}K：`
-        + `实测超过这个值（16K 起）会溢出到共享显存，速度从 61 掉到 11 t/s。`
+        + '实测超过这个值会溢出到共享显存，速度明显下降。'
         + '需要更长上下文就关掉投机。',
       )
     } else if (!speculativeOn && info.hasDraftHead) {
@@ -1546,6 +1699,7 @@ export function apply(ctx, config = {}) {
       // speculative decoding on the capability rather than the config alone.
       hasDraftHead: info.hasDraftHead === true,
       speculative: speculativeOn,
+      speculativeCap: speculativeOn ? speculativeCap : null,
       speculativeContext: speculativeOn ? contextSize : null,
       estimatedVramBytes,
       fitsEntirely: true,
@@ -1683,7 +1837,7 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  const dispatch = async ({ op, ...args }) => {
+  const dispatchCore = async ({ op, ...args }) => {
     switch (op) {
 
       case 'market':
@@ -1732,7 +1886,14 @@ export function apply(ctx, config = {}) {
           changed = true
         }
         if (changed) save(state)
-        return { ok: true, models: state.models, currentId: state.currentId }
+        // Never send stored LAN API keys to the page on every poll; the UI
+        // only needs the masked value that `status.apiKeys` already provides.
+        const models = state.models.map((model) => {
+          const safe = { ...model }
+          delete safe.apiKey
+          return safe
+        })
+        return { ok: true, models, currentId: state.currentId }
       }
 
       // ---- file browser ----
@@ -1924,7 +2085,9 @@ export function apply(ctx, config = {}) {
         // Recompute: the projector changes both the VRAM budget and the context
         // tiers the model can reach, so a stale launch would misreport both.
         const launch = await launchParams(model, true)
-        if (!launch) return { ok: false, error: '重新计算启动参数失败' }
+        if (!launch) {
+          return { ok: false, error: launchFailures.get(model.id) ?? '重新计算启动参数失败' }
+        }
         if (want && !launch.mmprojAvailable) {
           model.attachProjector = false
           save(state)
@@ -1983,7 +2146,6 @@ export function apply(ctx, config = {}) {
             ok: restarted.ok,
             restarted: true,
             lanAccess: enable,
-            apiKey: model.apiKey ?? null,
             generated,
             error: restarted.ok ? undefined : restarted.error,
           }
@@ -1992,7 +2154,6 @@ export function apply(ctx, config = {}) {
           ok: true,
           needsRestart: false,
           lanAccess: enable,
-          apiKey: model.apiKey ?? null,
           generated,
         }
       }
@@ -2018,10 +2179,31 @@ export function apply(ctx, config = {}) {
           }
         }
 
+        const previousSpeculative = model.speculative
         model.speculative = enable
-        // The context cap lives in launchParams; drop the cache so the next
-        // start picks it up.
-        delete model.launch
+        // Always rebuild the complete launch record. Deleting it here used to
+        // leave a hole that the sidebar hid, while a later setThinking wrote a
+        // partial object whose missing ctx-size reached argv as `undefined`.
+        const launch = await launchParams(model, true)
+        if (!launch) {
+          model.speculative = previousSpeculative
+          return {
+            ok: false,
+            error: launchFailures.get(model.id) ?? '重新计算启动参数失败',
+          }
+        }
+        if (enable && launch.speculative !== true) {
+          // launchParams disables drafting when the chosen context exceeds its
+          // effective cap. Keep that correction so the toggle cannot report a
+          // state the next launch will not actually use.
+          model.launch = launch
+          save(state)
+          return {
+            ok: false,
+            error: '当前上下文超过投机解码上限，已关闭投机解码；请先降低上下文后再开启。',
+          }
+        }
+        model.launch = launch
         save(state)
 
         if (running.has(model.id)) {
@@ -2031,11 +2213,12 @@ export function apply(ctx, config = {}) {
           return {
             ok: restarted.ok,
             restarted: true,
-            speculative: enable,
+            speculative: launch.speculative === true,
             error: restarted.ok ? undefined : restarted.error,
           }
         }
-        return { ok: true, needsRestart: false, speculative: enable }
+        await registerProvider(model, model.port, launch).catch(() => ({ ok: false }))
+        return { ok: true, needsRestart: false, speculative: launch.speculative === true }
       }
 
       // ---- turn the model's thinking on or off ----
@@ -2044,6 +2227,13 @@ export function apply(ctx, config = {}) {
         const model = state.models.find((m) => m.id === args.id)
         if (!model) return { ok: false, error: '找不到这个模型' }
         const disable = Boolean(args.disable)
+        if (!model.launch || !model.launch.contextSize || !model.launch.kvType) {
+          const fresh = await launchParams(model, true)
+          if (!fresh) {
+            return { ok: false, error: launchFailures.get(model.id) ?? '启动参数缺失' }
+          }
+          model.launch = fresh
+        }
         model.disableThinking = disable
         model.launch = { ...(model.launch ?? {}), disableThinking: disable }
         save(state)
@@ -2095,7 +2285,15 @@ export function apply(ctx, config = {}) {
         if (!Number.isFinite(size) || size < 512) {
           return { ok: false, error: '上下文至少要 512' }
         }
-        const check = checkCustomContext(model.launch ?? {}, size)
+        let baseLaunch = model.launch
+        if (!baseLaunch || !baseLaunch.contextSize || !baseLaunch.kvType) {
+          baseLaunch = await launchParams(model, true)
+          if (!baseLaunch) {
+            return { ok: false, error: launchFailures.get(model.id) ?? '启动参数缺失' }
+          }
+          model.launch = baseLaunch
+        }
+        const check = checkCustomContext(baseLaunch, size)
         if (!check.ok) return { ok: false, error: check.error }
 
         // A context past the speculative cap cannot coexist with drafting: the
@@ -2104,11 +2302,18 @@ export function apply(ctx, config = {}) {
         // is dropped rather than the number the user just chose being clamped
         // behind their back.
         let warning = check.warning
-        const specCap = Number.isInteger(cfg.speculativeContext) && cfg.speculativeContext >= 512
-          ? cfg.speculativeContext
-          : null
         const draftingOn = (model.speculative ?? cfg.speculativeDecode) === true
-          && model.launch?.hasDraftHead === true
+          && baseLaunch.hasDraftHead === true
+        const configuredCap = Number.isInteger(cfg.speculativeContext) && cfg.speculativeContext >= 512
+          ? Math.min(cfg.speculativeContext, baseLaunch.nativeContext ?? cfg.speculativeContext)
+          : null
+        // Prefer the cap that was actually used when this plan was computed.
+        // That includes the derived cap (95% of the plain budget), which the
+        // old code ignored whenever speculativeContext was left null.
+        const specCap = baseLaunch.speculativeCap
+          ?? configuredCap
+          ?? baseLaunch.speculativeContext
+          ?? null
         let droppedDrafting = false
         if (draftingOn && specCap && size > specCap) {
           model.speculative = false
@@ -2122,11 +2327,16 @@ export function apply(ctx, config = {}) {
 
         // Restarting is the only way the new size takes effect, so store the
         // override on the record and let the next start rebuild its argv.
+        const nextSpeculative = draftingOn && !droppedDrafting
         model.contextSize = size
         model.launch = {
-          ...(model.launch ?? {}),
+          ...baseLaunch,
           contextSize: size,
-          ...(droppedDrafting ? { speculative: false } : {}),
+          speculative: nextSpeculative,
+          speculativeCap: nextSpeculative ? specCap : null,
+          speculativeContext: nextSpeculative
+            ? Math.min(size, specCap ?? size)
+            : null,
         }
         save(state)
         if (running.has(model.id)) {
@@ -2231,7 +2441,7 @@ export function apply(ctx, config = {}) {
         pruneRunning()
         const snapshot = runningSnapshot()
         const state = load()
-        const hardware = await detectHardware()
+        const hardware = await cachedHardware()
         const resolvedExe = resolveServerExe(cfg, storeDir)
         // Addresses another machine could reach, for the card to print once LAN
         // access is on. Loopback and link-local entries are not useful there.
@@ -2284,6 +2494,23 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  // Mutating requests share one queue. The client can trigger them from both
+  // the sidebar and the model popover, and a model start contains several
+  // awaits before it records itself as running. Without serialization two
+  // starts can both pass the running check, and two load/save requests can
+  // overwrite each other's state.
+  const MUTATING_OPS = new Set([
+    'add', 'remove', 'start', 'stop', 'setProjector', 'setLan',
+    'setSpeculative', 'setThinking', 'setArchLabel', 'setContext', 'select',
+  ])
+  let mutationTail = Promise.resolve()
+  const dispatch = (request) => {
+    if (!MUTATING_OPS.has(request?.op)) return dispatchCore(request)
+    const run = mutationTail.then(() => dispatchCore(request))
+    mutationTail = run.then(() => undefined, () => undefined)
+    return run
+  }
+
   ctx.effect(
     () =>
       ctx.webServer.register({
@@ -2313,14 +2540,18 @@ export function apply(ctx, config = {}) {
           model.port = port
           changed = true
         }
-        // A cached launch from an older build lacks the budget fields the
-        // custom-context check needs, so treat it as stale and recompute.
-        // `== null` covers both undefined and the null the planner emits when a
-        // figure is unavailable.
-        const stale = !model.launch || model.launch.nativeContext == null
-        const launch = stale ? (await launchParams(model, true)) : model.launch
-        if (!launch) continue
-        if (stale) { model.launch = launch; changed = true }
+        // Recompute on every plugin load so config changes and new budget /
+        // speculative-cap fields reach records created by older builds.
+        const launch = await launchParams(model, true)
+        if (!launch) {
+          if (model.launch) {
+            delete model.launch
+            changed = true
+          }
+          continue
+        }
+        model.launch = launch
+        changed = true
         await registerProvider(model, model.port, launch).catch(() => ({ ok: false }))
       }
       if (changed) save(state)
@@ -2328,7 +2559,7 @@ export function apply(ctx, config = {}) {
       if (!cfg.autoStart) return
       const target = state.models.find((m) => m.id === state.currentId) ?? state.models[0]
       if (!target) return
-      await start(load(), target.id).catch(() => {})
+      await dispatch({ op: 'start', id: target.id }).catch(() => {})
     })()
     return () => {
       for (const [, entry] of running) killTree(entry.proc.pid)
