@@ -1,0 +1,34 @@
+- insert:
+    - id: dsh-local-models
+      name: '@ainxin/dsh-local-models'
+      config:
+        # 模型清单存放位置（JSON），相对 $DSH_HOME
+        modelsDir: 'local-models'
+        # 本地服务分配的端口起点，占用时向上递增
+        portStart: 8200
+        # llama-server 可执行文件（必填）。
+        # Windows 示例：'C:\llama.cpp\llama-server.exe'
+        # macOS / Linux 示例：'/usr/local/bin/llama-server'
+        # llama-server 可执行文件。留空则自动查找：
+        #   1. 配置里的 serverExe  2. 环境变量 LLAMA_SERVER
+        #   3. <模型目录>/bin/llama-server  4. PATH
+        serverExe: ''
+        # 后端偏好：auto 由 llama-server 自行选择（CUDA / Vulkan / ROCm / Metal）；
+        # cpu 强制 0 层卸载，没有受支持加速器时的唯一可用模式。
+        backend: auto
+        # 传给 --device，例如 'Vulkan0' 或 'Vulkan0,Vulkan1'；留空不传。
+        device: ''
+        # 覆盖推荐层数；null 表示按预算计算。
+        gpuLayers: null
+        # 手动预算（MiB），用于探测不到的卡；0 表示用探测值。
+        vramOverrideMiB: 0
+        # 额外 argv，每项一个 token（不做 shell 拆分）。
+        extraArgs: []
+        threads: 8
+        startupTimeoutMs: 180000
+        # 是否自动挂载同目录的视觉投影器（mmproj）。
+        # 它和权重共用显存预算，小显存卡上会占掉几百 MB。
+        # 纯文本使用、想要更大上下文时设为 false。
+        attachProjector: true
+        # DSH 启动时是否自动拉起当前模型。默认关，交给模型菜单里的开关控制。
+        autoStart: false

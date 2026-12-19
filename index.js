@@ -1,0 +1,543 @@
+import { resolve, basename } from 'node:path'
+import { existsSync, mkdirSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { networkInterfaces } from 'node:os'
+import { createPlanner } from './host/planner.js'
+import { createRuntime } from './host/runtime.js'
+import { openStore } from './host/store.js'
+import { editProvider, providerIdOf } from './host/providers.js'
+import { localContexts } from './host/context.js'
+import { browse, findFreePort, probePort } from './host/system.js'
+import { createMarket } from './host/market.js'
+
+export const inject = ['webServer']
+const DEFAULTS = {
+  modelsDir: 'local-models',
+  portStart: 8200,
+  serverExe: '',
+  backend: 'auto',
+  device: '',
+  gpuLayers: null,
+  vramOverrideMiB: 0,
+  extraArgs: [],
+  speculativeDecode: true,
+  speculativeContext: null,
+  speculativeDrafts: 1,
+  hfToken: '',
+  threads: 8,
+  startupTimeoutMs: 180000,
+  attachProjector: true,
+  autoStart: false,
+}
+
+function readBody(req, limit = 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        reject(new Error('body too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', reject)
+  })
+}
+
+/** Answer with JSON and no-store caching. */
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': Buffer.byteLength(body),
+  })
+  res.end(body)
+}
+
+function allowOwnerRequest(req) {
+  const remote = req.socket?.remoteAddress
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) return false
+  const { host, origin } = req.headers
+  if (origin) {
+    try {
+      if (new URL(origin).host !== host) return false
+    } catch {
+      return false
+    }
+  }
+  return (
+    req.headers['x-local-models'] === '1' &&
+    /^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')
+  )
+}
+const pathKey = (p) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p))
+function lookup(state, id) {
+  const model = state.models.find((m) => m.id === id)
+  if (!model) throw Error('找不到这个模型')
+  return model
+}
+function applySettings(model, values) {
+  for (const key of ['disableThinking', 'attachProjector', 'speculative']) {
+    if (key in values) {
+      if (typeof values[key] !== 'boolean') throw Error('参数无效 ' + key)
+      model[key] = values[key]
+    }
+  }
+  if ('contextSize' in values) {
+    if (values.contextSize === null) delete model.contextSize
+    else if (Number.isSafeInteger(values.contextSize) && values.contextSize >= 512)
+      model.contextSize = values.contextSize
+    else throw Error('上下文至少为 512 tokens')
+  }
+  if ('kvType' in values) {
+    if (!['q4_0', 'q8_0', 'f16'].includes(values.kvType)) throw Error('未知 KV 精度')
+    model.kvType = values.kvType
+  }
+  if (typeof values.label === 'string') model.archLabel = values.label.trim().slice(0, 60)
+}
+const changes = new Set([
+  'start',
+  'stop',
+  'select',
+  'add',
+  'remove',
+  'configure',
+  'setLan',
+  'setThinking',
+  'setContext',
+  'setDownloadDir',
+  'setProjector',
+  'setSpeculative',
+  'setArchLabel',
+  'sync',
+])
+export function createService(ctx, config = {}) {
+  const cfg = { ...DEFAULTS, ...config }
+  if (!Number.isInteger(cfg.portStart) || cfg.portStart < 1 || cfg.portStart > 65535)
+    throw Error('无效的起始端口')
+  const dir = resolve(process.env.DSH_HOME ?? process.cwd(), cfg.modelsDir)
+  mkdirSync(dir, { recursive: true })
+  const store = openStore(dir)
+  const planner = createPlanner(cfg)
+  const contexts = localContexts(ctx)
+  let closed = false,
+    tail = Promise.resolve()
+  function queue(fn) {
+    const result = tail.then(() => {
+      if (closed) throw Error('插件已卸载')
+      return fn()
+    })
+    tail = result.catch(() => {})
+    return result
+  }
+  const runtime = createRuntime(cfg, dir, store, (id, pid) => {
+    void queue(() => {
+      const state = store.load()
+      const m = state.models.find((m) => m.id === id)
+      if (m?.runtime?.pid === pid) {
+        delete m.runtime
+        store.save(state)
+      }
+    }).catch((err) => ctx.logger?.warn?.(err.message))
+  })
+  const market = createMarket(cfg, dir, dispatch)
+  const syncErrors = new Map()
+  async function sync(state, model, remove = false) {
+    try {
+      if (closed) throw Error('插件已卸载')
+      await editProvider(ctx, model, remove, state.models)
+      contexts.sync(providerIdOf(model), model.id, remove ? null : model.launch.contextSize)
+      syncErrors.delete(model.id)
+      return { registered: !remove }
+    } catch (err) {
+      syncErrors.set(model.id, err.message)
+      return { registered: false, warning: err.message, registerError: err.message }
+    }
+  }
+  async function assignPort(state, model) {
+    if (model.port && !(await probePort(model.port))) return
+    const taken = new Set(state.models.map((m) => m.port))
+    model.port = await findFreePort(cfg.portStart, taken)
+    if (!model.port) throw Error('没有可用端口')
+  }
+  async function plan(model, budget) {
+    const { info, plan } = await planner.inspect(model, budget)
+    if (!plan.contextSize) throw Error(plan.warnings.join(' '))
+    Object.assign(model, {
+      architecture: info.architecture,
+      sizeBytes: info.sizeBytes,
+      contextTrain: info.contextTrain,
+      launch: plan,
+    })
+    return plan
+  }
+  async function start(state, model, restart = false) {
+    const { id } = model
+    const live = runtime.live
+    if (live?.id === id && !restart) return { ok: true, ...runtime.snapshot()[0] }
+    if (!runtime.exe()) throw Error('未找到 llama-server，请检查 serverExe')
+    if (model.runtime && live?.id !== id) throw Error('上次服务仍有进程记录，请先确认进程状态')
+    // Validate before displacing the active model. Its pre-launch sample
+    // includes the memory that will be released on stop.
+    let budget = live?.budget ?? (await planner.hardware(true))
+    await plan(model, budget)
+    if (live?.id !== id) await assignPort(state, model)
+    if (live) {
+      await runtime.stop(state, live.id)
+      // Measure the baseline after the old process has released its allocation.
+      budget = await planner.hardware(true)
+      await plan(model, budget)
+    }
+    const result = await runtime.launch(state, model, budget)
+    planner.invalidate()
+    return { ...result, displaced: live && live.id !== id ? 1 : 0, ...(await sync(state, model)) }
+  }
+  function list(state) {
+    return {
+      ok: true,
+      currentId: state.currentId,
+      models: state.models.map(({ apiKey, contextTrials, ...m }) => ({
+        ...m,
+        missing: !existsSync(m.path),
+      })),
+    }
+  }
+  async function status(state) {
+    const phase = runtime.live?.phase
+    const hw = await planner.hardware(false, phase === 'loading' ? 1000 : phase ? 2000 : 5000)
+    const running = runtime.snapshot()
+    const serverExe = runtime.exe()
+    const lanAddresses = Object.values(networkInterfaces())
+      .flat()
+      .filter((i) => i?.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.'))
+      .map((i) => i.address)
+    return {
+      ok: true,
+      running,
+      serverExe,
+      serverExeFound: !!serverExe,
+      modelsDir: dir,
+      lanAddresses,
+      stale: state.models
+        .filter((m) => m.runtime && m.id !== runtime.live?.id)
+        .map((m) => ({ id: m.id, ...m.runtime })),
+      launchFailures: Object.fromEntries(runtime.failures),
+      syncErrors: Object.fromEntries(syncErrors),
+      apiKeys: Object.fromEntries(
+        state.models.map((m) => [m.id, m.apiKey ? '…' + m.apiKey.slice(-4) : null]),
+      ),
+      hardware: hw,
+    }
+  }
+  async function run({ op, ...args }) {
+    if (
+      [
+        'market',
+        'hfSearch',
+        'hfFiles',
+        'setDownloadDir',
+        'downloadFile',
+        'downloadCancel',
+        'downloadResume',
+      ].includes(op)
+    )
+      return market[op](args)
+    if (op === 'browse') return browse(args.path, args.directoriesOnly === true)
+    if (op === 'snapshot') await initialized
+    const state = store.load()
+    switch (op) {
+      case 'list':
+        return list(state)
+      case 'status':
+        return status(state)
+      case 'snapshot':
+        return { ...list(state), ...(await status(state)), ...market.snapshot() }
+      case 'preview': {
+        const model = lookup(state, args.id)
+        applySettings(model, args)
+        return { ok: true, ...(await planner.inspect(model, runtime.live?.budget)) }
+      }
+      case 'inspect':
+      case 'add': {
+        if (typeof args.path !== 'string' || !args.path.trim()) throw Error('请提供文件路径')
+        const path = await realpath(args.path.trim().replace(/^"|"$/g, ''))
+        const existing = state.models.find((m) => pathKey(m.path) === pathKey(path))
+        const model = { path, name: basename(path), addedAt: Date.now(), id: 'm_' + randomUUID() }
+        applySettings(model, args)
+        const result = await planner.inspect(model, runtime.live?.budget)
+        if (op === 'inspect') return { ok: true, ...result, alreadyAdded: existing?.id ?? null }
+        if (existing) throw Error('模型已在列表内')
+        const { info, plan } = result
+        Object.assign(model, {
+          architecture: info.architecture,
+          sizeBytes: info.sizeBytes,
+          contextTrain: info.contextTrain,
+        })
+        await assignPort(state, model)
+        if (plan.contextSize) model.launch = plan
+        else runtime.failures.set(model.id, plan.warnings.join(' '))
+        state.models.push(model)
+        store.save(state)
+        return {
+          ok: true,
+          id: model.id,
+          port: model.port,
+          canStart: !!model.launch,
+          ...(model.launch ? await sync(state, model) : { warning: plan.warnings.join(' ') }),
+        }
+      }
+      case 'providers': {
+        const llm = ctx.get('llm')
+        if (!llm) throw Error('LLM 服务不可用')
+        const summary = (x) => (typeof x === 'string' ? x : { id: x.id, name: x.name })
+        return {
+          ok: true,
+          providers: ((await llm.listProviders?.()) ?? []).map(summary),
+          models: ((await llm.listModels?.()) ?? []).map(summary),
+        }
+      }
+      case 'reasoningProbe': {
+        const llm = ctx.get('llm')
+        if (!llm) return { ok: false, error: 'llm service unavailable' }
+
+        const model = state.models.find((m) => m.id === args.id)
+        if (!model) return { ok: false, error: '找不到这个模型' }
+        const providerId = providerIdOf(model)
+        const prompt = '9.11 和 9.9 哪个大？简短说明理由。'
+        const efforts = [null, 'low', 'medium', 'high']
+        const results = []
+
+        for (const effort of efforts) {
+          const started = Date.now()
+          let textChars = 0
+          let reasoningChars = 0
+          let events = 0
+          let error = null
+          try {
+            const options = {
+              provider: providerId,
+              model: model.id,
+              messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+              maxTokens: 400,
+            }
+            if (effort) options.reasoningEffort = effort
+            const stream = await llm.stream(options)
+            for await (const event of stream) {
+              events += 1
+              // Harvest whatever text the adapter reports; the shape differs
+              // between delta and final forms, so accept both.
+              const walk = (value) => {
+                if (!value || typeof value !== 'object') return
+                for (const [key, inner] of Object.entries(value)) {
+                  if (typeof inner === 'string') {
+                    if (key === 'reasoning' || key === 'reasoningText' || key === 'thinking') {
+                      reasoningChars += inner.length
+                    } else if (key === 'text' || key === 'delta') {
+                      textChars += inner.length
+                    }
+                  } else if (typeof inner === 'object') walk(inner)
+                }
+              }
+              walk(event)
+            }
+          } catch (caught) {
+            error = String(caught?.message ?? caught)
+          }
+          results.push({
+            effort: effort ?? '(默认)',
+            ms: Date.now() - started,
+            events,
+            textChars,
+            reasoningChars,
+            error,
+          })
+        }
+        return { ok: true, results }
+      }
+    }
+    const model = lookup(state, args.id)
+    const { id } = model
+    const active = runtime.live?.id === id
+    switch (op) {
+      case 'logs':
+        return { ok: true, text: await runtime.logs(model) }
+      case 'select':
+        state.currentId = id
+        store.save(state)
+        return { ok: true }
+      case 'start':
+        return start(state, model)
+      case 'stop':
+        await runtime.stop(state, id)
+        planner.invalidate()
+        return { ok: true }
+      case 'sync':
+        if (!model.launch) await plan(model, runtime.live?.budget)
+        return { ok: true, ...(await sync(state, model)) }
+      case 'remove': {
+        await runtime.stop(state, id)
+        const result = await sync(state, model, true)
+        if (result.warning && model.launch) throw Error(result.warning)
+        state.models = state.models.filter((m) => m.id !== id)
+        if (state.currentId === id) state.currentId = null
+        store.save(state)
+        runtime.cleanKey(id)
+        runtime.failures.delete(id)
+        return { ok: true, removed: 1 }
+      }
+      case 'setArchLabel':
+        applySettings(model, { label: args.label })
+        store.save(state)
+        return { ok: true, archLabel: model.archLabel }
+      case 'setThinking':
+        args = { disableThinking: args.disable }
+        break
+      case 'setProjector':
+        args = { attachProjector: args.enable }
+        break
+      case 'setContext':
+        // A panel may have observed a stopped model just before another client started it.
+        if (active && args.onlyIfStopped) throw Error('模型已在运行。请重新选择上下文并确认重启。')
+        args = { contextSize: args.contextSize }
+        break
+      case 'setSpeculative':
+        args = { speculative: args.enable }
+        break
+      case 'configure':
+      case 'setLan':
+        break
+      default:
+        throw Error('未知操作')
+    }
+    const previous = structuredClone(model)
+    let generated = null
+    if (op === 'setLan') {
+      if (typeof args.enable !== 'boolean') throw Error('请指定局域网访问状态')
+      model.lanAccess = args.enable
+      if (args.apiKey) {
+        if (typeof args.apiKey !== 'string' || !/^\S{12,256}$/.test(args.apiKey))
+          throw Error('密钥至少需要 12 个非空白字符')
+        model.apiKey = args.apiKey
+      }
+      if (args.regenerateKey || (args.enable && !model.apiKey))
+        model.apiKey = generated = 'sk-' + randomBytes(24).toString('base64url')
+    } else applySettings(model, args)
+    const launch = await plan(model, runtime.live?.budget)
+    if (args.attachProjector && !launch.mmproj) throw Error('未找到匹配的视觉投影器')
+    if (args.speculative && !launch.speculative)
+      throw Error('该模型不支持 MTP 或上下文过长，请降低上下文再试')
+    const detail = {
+      lanAccess: !!model.lanAccess,
+      generated,
+      disableThinking: launch.disableThinking,
+      contextSize: launch.contextSize,
+      speculative: launch.speculative,
+      enabled: !!launch.mmproj,
+      needsRestart: false,
+      restarted: active,
+    }
+    if (active) {
+      try {
+        const result = await start(state, model, true)
+        return {
+          ...result,
+          ...detail,
+          contextSize: model.launch.contextSize,
+          speculative: model.launch.speculative,
+        }
+      } catch (err) {
+        if (!closed && !runtime.live) {
+          delete previous.runtime
+          if (model.contextTrials) previous.contextTrials = model.contextTrials
+          state.models[state.models.indexOf(model)] = previous
+          store.save(state)
+          runtime.cleanKey(id)
+          return { ok: false, error: err.message + '。已恢复原设置，模型已停止。' }
+        }
+        return { ok: false, error: err.message }
+      }
+    }
+    store.save(state)
+    runtime.failures.delete(id)
+    if (!model.lanAccess) runtime.cleanKey(id)
+    return {
+      ok: true,
+      ...detail,
+      warning: launch.warnings.join(' '),
+      ...(await sync(state, model)),
+    }
+  }
+  async function dispatch(req) {
+    try {
+      if (closed) throw Error('插件已卸载')
+      if (req.op === 'stop') runtime.cancel(req.id)
+      return await (changes.has(req.op) ? queue(() => run(req)) : run(req))
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  }
+  const initialized = queue(async () => {
+    const state = store.load()
+    const before = JSON.stringify(state)
+    await runtime.reclaim(state)
+    for (const model of state.models) {
+      if (closed) return
+      try {
+        if (!model.port) await assignPort(state, model)
+        await plan(model)
+        await sync(state, model)
+      } catch (err) {
+        runtime.failures.set(model.id, err.message)
+      }
+    }
+    if (closed) return
+    if (before !== JSON.stringify(state)) store.save(state)
+  }).catch((err) => ctx.logger?.warn?.(err.message))
+  const ready = cfg.autoStart
+    ? queue(async () => {
+        const state = store.load()
+        const target = state.models.find((m) => m.id === state.currentId) ?? state.models[0]
+        if (target) await start(state, target)
+      }).catch((err) => ctx.logger?.warn?.(err.message))
+    : initialized
+  return {
+    dispatch,
+    ready,
+    dispose() {
+      closed = true
+      contexts.dispose()
+      market.dispose()
+      runtime.dispose()
+    },
+  }
+}
+
+export function apply(ctx, config) {
+  const service = createService(ctx, config)
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'exact',
+        path: '/local-models/api',
+        async handler(req, res) {
+          if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' })
+          if (!allowOwnerRequest(req))
+            return sendJson(res, 403, { ok: false, error: '仅允许本机同源操作' })
+          try {
+            const request = JSON.parse(await readBody(req))
+            sendJson(res, 200, await service.dispatch(request))
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: err.message })
+          }
+        },
+      }),
+    'dsh-local-models: bridge',
+  )
+  ctx.effect(() => service.dispose, 'dsh-local-models: lifetime')
+}

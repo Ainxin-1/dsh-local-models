@@ -1,0 +1,70 @@
+{
+  "name": "@ainxin/dsh-local-models",
+  "version": "0.3.12",
+  "icon": "./icon.svg",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  },
+  "type": "module",
+  "description": "Run local GGUF models inside DeepSeek Harness — add a model, preview its real parameters, start it, and it appears in the model picker.",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "gguf",
+    "llama.cpp",
+    "local-llm"
+  ],
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ainxin-1/dsh-local-models.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Ainxin-1/dsh-local-models/issues"
+  },
+  "homepage": "https://github.com/Ainxin-1/dsh-local-models#readme",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "host",
+    "ui",
+    "test",
+    "gguf.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "install.sh",
+    "tools",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-model-selection"
+      ]
+    }
+  }
+}

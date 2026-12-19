@@ -1,0 +1,17 @@
+/* Settings labels include both the provider name and the underlying ID.
+   Hide only this plugin's cards, keeping their routes in the chat picker. */
+ul > li:has(> div > span > button[aria-label*='本地模型 (local-m-']) {
+  display: none;
+}
+
+/* DSH renders one section per endpoint. Keep the first matching heading
+   after search, and retain the native selection and keyboard handling. */
+[role='menu'] > [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_'])
+  + [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_']) {
+  margin-top: 0;
+}
+[role='menu'] > [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_'])
+  + [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_'])
+  > [data-menu-group-heading] {
+  display: none;
+}
