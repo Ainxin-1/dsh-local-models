@@ -26,7 +26,7 @@ function groupLocalModels(providers, library) {
   const counts = new Map()
   for (const model of library) {
     const id = providerIdOf(model)
-    if (providers[id]?.models?.[0]?.id !== model.id) continue
+    if (providers[id]?.models?.[0]?.id !== (model.remoteId ?? model.id)) continue
     const label = menuName(model.name)
     locals.set(id, label)
     counts.set(label.name, (counts.get(label.name) ?? 0) + 1)
@@ -74,20 +74,24 @@ export async function editProvider(ctx, model, remove = false, library = [model]
         // Slow manual configurations can take minutes to prefill a cold prompt.
         ...(launch.fitsEntirely === false ? { streamIdleTimeoutMs: 15 * 60 * 1000 } : {}),
         headers: { Authorization: 'Bearer ' + key },
-        compat: {
-          supportsDeveloperRole: false,
-          maxTokensField: 'max_tokens',
-          thinkingFormat: 'chat-template',
-          chatTemplateKwargs: { reasoning_effort: { $var: 'thinking.effort' } },
-        },
+        compat: model.remoteId
+          ? { supportsDeveloperRole: false, maxTokensField: 'max_tokens' }
+          : {
+              supportsDeveloperRole: false,
+              maxTokensField: 'max_tokens',
+              thinkingFormat: 'chat-template',
+              chatTemplateKwargs: { reasoning_effort: { $var: 'thinking.effort' } },
+            },
         models: [
           {
-            id: model.id,
+            id: model.remoteId ?? model.id,
             name: menuName(model.name).name,
             contextWindow: launch.contextSize,
             maxTokens: limits(launch.contextSize).completion,
             input: launch.mmproj ? ['text', 'image'] : ['text'],
-            reasoningEfforts: { low: 'low', medium: 'medium', high: 'xhigh' },
+            ...(model.remoteId
+              ? {}
+              : { reasoningEfforts: { low: 'low', medium: 'medium', high: 'xhigh' } }),
           },
         ],
       }

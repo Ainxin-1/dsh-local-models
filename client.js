@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({id:"@ainxin/dsh-local-models",
 meta:()=>({stylesheets:{"ui/model-menu.css":{text:()=>"/* Settings labels include both the provider name and the underlying ID.\n   Hide only this plugin's cards, keeping their routes in the chat picker. */\nul > li:has(> div > span > button[aria-label*='本地模型 (local-m-']) {\n  display: none;\n}\n\n/* DSH renders one section per endpoint. Keep the first matching heading\n   after search, and retain the native selection and keyboard handling. */\n[role='menu'] > [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_'])\n  + [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_']) {\n  margin-top: 0;\n}\n[role='menu'] > [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_'])\n  + [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_'])\n  > [data-menu-group-heading] {\n  display: none;\n}\n"}}}),
 factory(require){
-const css=".lm {\n  --ink: var(--dsw-alias-label-primary, light-dark(#1e2535, #e8ecf5));\n  --dim: var(--dsw-alias-label-caption, light-dark(#687185, #a4adbf));\n  --edge: color-mix(in srgb, currentColor 13%, transparent);\n  --soft: color-mix(in srgb, currentColor 4%, transparent);\n  --blue: light-dark(#325bda, #98b4ff);\n  --pale: color-mix(in srgb, var(--blue) 8%, transparent);\n  color-scheme: light dark;\n  color: var(--ink);\n  font:\n    14px/1.55 system-ui,\n    'Microsoft YaHei',\n    sans-serif;\n  height: 100%;\n  max-height: 100vh;\n  overflow: auto;\n  container-type: inline-size;\n  overflow-wrap: anywhere;\n}\n.lm * {\n  box-sizing: border-box;\n}\n.lm main {\n  max-width: 1100px;\n  margin: auto;\n  padding: 30px clamp(16px, 4cqw, 46px) 64px;\n}\n.lm h1,\n.lm h2,\n.lm h3,\n.lm p {\n  margin: 0;\n}\n.lm h1 {\n  font-size: 24px;\n  letter-spacing: -0.5px;\n}\n.lm h2 {\n  font-size: 20px;\n  margin: 12px 0 3px;\n  line-height: 1.35;\n}\n.lm h3 {\n  font-size: 15px;\n  margin: 8px 0;\n}\n.lm p {\n  margin: 12px 0;\n  color: var(--dim);\n}\n.lm b,\n.lm h3,\n.lm strong {\n  font-weight: 600;\n}\n.lm small {\n  display: block;\n  color: var(--dim);\n  font-size: 12px;\n  line-height: 1.6;\n  font-weight: 400;\n}\n.lm code,\n.lm pre {\n  font:\n    12px/1.65 Consolas,\n    monospace;\n}\n.lm pre {\n  background: #151c2c;\n  color: #dee9fc;\n  white-space: pre-wrap;\n  max-height: 280px;\n  overflow: auto;\n  border-radius: 9px;\n  padding: 14px;\n}\n.lm .flex,\n.lm .alert,\n.lm .toggle,\n.lm .lm-btn,\n.lm .state,\n.lm .tabs {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  min-width: 0;\n}\n.lm .grow {\n  flex: 1;\n  min-width: 0;\n}\n.lm svg {\n  flex: none;\n}\n.lm button,\n.lm input,\n.lm select {\n  appearance: auto;\n  font: inherit;\n  color: inherit;\n  text-align: left;\n  border-radius: 8px;\n  border: 1px solid var(--edge);\n  background: transparent;\n  padding: 8px 11px;\n  min-width: 0;\n  cursor: pointer;\n  box-shadow: none;\n}\n.lm input,\n.lm select {\n  width: 100%;\n  cursor: auto;\n}\n.lm select {\n  cursor: pointer;\n}\n.lm option {\n  background: Canvas;\n  color: CanvasText;\n}\n.lm .lm-btn {\n  justify-content: center;\n  flex: none;\n  font-weight: 500;\n  padding: 7px 12px;\n  font-size: 13px;\n  line-height: 20px;\n  transition: background 0.15s;\n}\n.lm button:hover:not(:disabled) {\n  background: var(--soft);\n}\n.lm button:disabled {\n  opacity: 0.52;\n  cursor: default;\n}\n.lm :focus-visible {\n  outline: 2px solid var(--blue);\n  outline-offset: 2px;\n}\n.lm .primary {\n  background: #365ee4;\n  color: #fff;\n  border-color: transparent;\n  padding-inline: 16px;\n}\n.lm .primary:hover:not(:disabled) {\n  background: #284ac5;\n}\n.lm .plain,\n.lm .link {\n  padding: 4px 6px;\n  border: 0;\n  font-size: 13px;\n  color: var(--dim);\n}\n.lm .link {\n  color: var(--blue);\n}\n.lm .danger {\n  color: light-dark(#be413c, #ff958e);\n}\n.lm .tabs {\n  margin: 14px 0 18px;\n  border-bottom: 1px solid var(--edge);\n  gap: 26px;\n}\n.lm .tabs button {\n  border-radius: 0;\n  border: none;\n  border-bottom: 2px solid transparent;\n  color: var(--dim);\n  font-size: 14px;\n  padding: 10px 1px;\n}\n.lm .tabs [aria-pressed='true'] {\n  border-bottom-color: var(--blue);\n  color: var(--blue);\n  font-weight: 600;\n}\n.lm .hardware {\n  display: grid;\n  align-items: center;\n  grid-template-columns: 1fr minmax(420px, 52%);\n  gap: 12px;\n  font-size: 13px;\n  background: var(--soft);\n  padding: 13px 16px;\n  border-radius: 10px;\n  margin-bottom: 22px;\n  font-variant-numeric: tabular-nums;\n}\n.lm .hardware svg,\n.lm .model svg {\n  color: var(--blue);\n}\n.lm .device svg {\n  flex: none;\n}\n.lm .usage {\n  display: grid;\n  grid-template-columns: 4em 10em minmax(48px, 1fr) 7em;\n  align-items: center;\n  gap: 12px;\n  white-space: nowrap;\n}\n.lm .usage + .usage {\n  margin-top: 6px;\n}\n.lm .usage b,\n.lm .usage small {\n  text-align: right;\n}\n.lm .usage .unavailable {\n  grid-column: 2 / -1;\n}\n.lm .usage meter {\n  width: 100%;\n  height: 12px;\n  min-width: 0;\n}\n.lm .usage meter::-webkit-meter-optimum-value {\n  background: var(--blue);\n}\n.lm .ram meter::-webkit-meter-optimum-value {\n  background: #38ab99;\n}\n.lm .workspace {\n  display: grid;\n  grid-template-columns: minmax(200px, 30%) minmax(0, 1fr);\n  gap: 24px;\n}\n.lm aside > .flex {\n  margin-bottom: 6px;\n}\n.lm .model {\n  display: block;\n  width: 100%;\n  padding: 14px;\n  margin-bottom: 10px;\n  border-radius: 12px;\n}\n.lm .model[aria-pressed='true'] {\n  border-color: color-mix(in srgb, var(--blue) 60%, transparent);\n  background: var(--pale);\n}\n.lm .model strong {\n  display: block;\n  font-size: 15px;\n  margin: 9px 0 6px;\n}\n.lm .model .flex,\n.lm .state {\n  font-size: 12px;\n  color: var(--dim);\n}\n.lm .state {\n  gap: 6px;\n  white-space: nowrap;\n}\n.lm .state i {\n  background: currentColor;\n  width: 7px;\n  height: 7px;\n  border-radius: 100%;\n}\n.lm .ready {\n  color: light-dark(#128360, #50d8ab);\n}\n.lm .loading,\n.lm .stopping {\n  color: var(--blue);\n}\n.lm .panel {\n  border: 1px solid var(--edge);\n  border-radius: 15px;\n  min-width: 0;\n}\n.lm section {\n  padding: 18px 22px;\n}\n.lm section + section {\n  border-top: 1px solid var(--edge);\n}\n.lm .facts,\n.lm .fields {\n  display: grid;\n  grid-template-columns: repeat(4, 1fr);\n  gap: 12px;\n  margin-top: 22px;\n}\n.lm .facts b {\n  font-size: 15px;\n  line-height: 2;\n  font-variant-numeric: tabular-nums;\n}\n.lm .fields {\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  margin: 10px 0 16px;\n  font-size: 13px;\n}\n.lm label select,\n.lm label input {\n  margin-top: 7px;\n}\n.lm .estimate,\n.lm .endpoint {\n  background: var(--soft);\n  border-radius: 9px;\n  padding: 12px 14px;\n  font-size: 12px;\n}\n.lm .endpoint {\n  margin-top: 12px;\n  padding-block: 6px;\n}\n.lm .toggle {\n  width: 100%;\n  padding: 11px 0;\n  border: 0;\n  gap: 14px;\n}\n.lm .toggle + .toggle,\n.lm .item,\n.lm .job {\n  border-top: 1px solid var(--edge);\n  border-radius: 0;\n}\n.lm .toggle > span {\n  width: 34px;\n  flex: none;\n  height: 20px;\n  background: color-mix(in srgb, currentColor 26%, transparent);\n  border-radius: 20px;\n  padding: 3px;\n}\n.lm .toggle > span:after {\n  display: block;\n  content: '';\n  background: white;\n  border-radius: 50%;\n  height: 14px;\n  width: 14px;\n  transition: transform 0.16s;\n}\n.lm .toggle[aria-checked='true'] > span {\n  background: #365ee4;\n}\n.lm .toggle[aria-checked='true'] > span:after {\n  transform: translateX(14px);\n}\n.lm .alert {\n  font-size: 13px;\n  background: var(--pale);\n  padding: 10px 12px;\n  border-radius: 9px;\n  margin: 12px 0;\n  color: var(--blue);\n}\n.lm .warn {\n  background: #dc911717;\n  color: light-dark(#96570b, #ffd184);\n}\n.lm .save {\n  position: sticky;\n  bottom: 12px;\n  display: flex;\n  justify-content: flex-end;\n  padding-top: 10px;\n}\n.lm summary {\n  cursor: pointer;\n}\n.lm .bottom {\n  margin: 14px 0;\n  flex-wrap: wrap;\n}\n.lm .bottom:last-child {\n  margin-bottom: 0;\n}\n.lm .empty {\n  padding: 10% 10px;\n  text-align: center;\n}\n.lm .empty button {\n  margin: 20px auto;\n}\n.lm .empty svg {\n  width: 32px;\n  height: 32px;\n  color: var(--blue);\n}\n.lm .empty button svg {\n  width: 16px;\n  height: 16px;\n  color: inherit;\n}\n.lm .item,\n.lm .job {\n  width: 100%;\n  padding: 14px 5px;\n  border-width: 1px 0 0;\n}\n.lm .item {\n  white-space: normal;\n}\n.lm form,\n.lm .panel input {\n  margin: 12px 0;\n}\n.lm .search select {\n  width: auto;\n}\n.lm .search input {\n  flex: 1;\n}\n.lm .download-location {\n  padding-block: 14px;\n}\n.lm .download-location svg {\n  color: var(--blue);\n}\n.lm .download-location small {\n  overflow-wrap: anywhere;\n}\n.lm .dir-picker form input {\n  flex: 1;\n  margin: 0;\n}\n.lm .dir-actions {\n  flex-wrap: wrap;\n  margin-top: 10px;\n}\n.lm .folders {\n  max-height: 220px;\n  overflow: auto;\n  margin: 8px 0 12px;\n  border-block: 1px solid var(--edge);\n  padding: 6px 0;\n}\n.lm .folders button {\n  width: 100%;\n  justify-content: start;\n  padding: 8px;\n  color: var(--ink);\n}\n.lm .dir-picker [role='alert'] {\n  color: light-dark(#96570b, #ffd184);\n}\n.lm progress {\n  width: 100%;\n  accent-color: var(--blue);\n}\n@container (max-width:850px) {\n  .lm .hardware {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n@container (max-width:720px) {\n  .lm .workspace {\n    grid-template-columns: minmax(0, 1fr);\n    gap: 12px;\n  }\n  .lm aside {\n    max-height: 240px;\n    overflow: auto;\n  }\n  .lm .model {\n    padding: 10px 12px;\n  }\n  .lm .model strong {\n    margin: 3px 0;\n  }\n\n  .lm section {\n    padding: 14px;\n  }\n}\n@container (max-width:480px) {\n  .lm main {\n    padding: 14px 10px 48px;\n  }\n  .lm .facts {\n    grid-template-columns: repeat(2, 1fr);\n  }\n  .lm .hardware {\n    padding: 12px;\n  }\n  .lm .usage {\n    grid-template-columns: auto minmax(36px, 1fr) auto;\n    gap: 8px;\n    font-size: 12px;\n  }\n  .lm .usage meter {\n    grid-row: 1;\n    grid-column: 2;\n  }\n  .lm .usage small:not(.unavailable) {\n    display: none;\n  }\n  .lm .search {\n    flex-wrap: wrap;\n  }\n  .lm .search input {\n    flex-basis: 100%;\n  }\n  .lm .fields {\n    grid-template-columns: 1fr;\n  }\n  .lm .alert {\n    flex-wrap: wrap;\n  }\n}\n"
+const css=".lm {\n  --ink: var(--dsw-alias-label-primary, light-dark(#1e2535, #e8ecf5));\n  --dim: var(--dsw-alias-label-caption, light-dark(#687185, #a4adbf));\n  --edge: color-mix(in srgb, currentColor 13%, transparent);\n  --soft: color-mix(in srgb, currentColor 4%, transparent);\n  --blue: light-dark(#325bda, #98b4ff);\n  --pale: color-mix(in srgb, var(--blue) 8%, transparent);\n  color-scheme: light dark;\n  color: var(--ink);\n  font:\n    14px/1.55 system-ui,\n    'Microsoft YaHei',\n    sans-serif;\n  height: 100%;\n  max-height: 100vh;\n  overflow: auto;\n  container-type: inline-size;\n  overflow-wrap: anywhere;\n}\n.lm * {\n  box-sizing: border-box;\n}\n.lm main {\n  max-width: 1100px;\n  margin: auto;\n  padding: 30px clamp(16px, 4cqw, 46px) 64px;\n}\n.lm h1,\n.lm h2,\n.lm h3,\n.lm p {\n  margin: 0;\n}\n.lm h1 {\n  font-size: 24px;\n  letter-spacing: -0.5px;\n}\n.lm h2 {\n  font-size: 20px;\n  margin: 12px 0 3px;\n  line-height: 1.35;\n}\n.lm h3 {\n  font-size: 15px;\n  margin: 8px 0;\n}\n.lm p {\n  margin: 12px 0;\n  color: var(--dim);\n}\n.lm b,\n.lm h3,\n.lm strong {\n  font-weight: 600;\n}\n.lm small {\n  display: block;\n  color: var(--dim);\n  font-size: 12px;\n  line-height: 1.6;\n  font-weight: 400;\n}\n.lm code,\n.lm pre {\n  font:\n    12px/1.65 Consolas,\n    monospace;\n}\n.lm pre {\n  background: #151c2c;\n  color: #dee9fc;\n  white-space: pre-wrap;\n  max-height: 280px;\n  overflow: auto;\n  border-radius: 9px;\n  padding: 14px;\n}\n.lm .flex,\n.lm .alert,\n.lm .toggle,\n.lm .lm-btn,\n.lm .state,\n.lm .tabs {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  min-width: 0;\n}\n.lm .grow {\n  flex: 1;\n  min-width: 0;\n}\n.lm svg {\n  flex: none;\n}\n.lm button,\n.lm input,\n.lm select {\n  appearance: auto;\n  font: inherit;\n  color: inherit;\n  text-align: left;\n  border-radius: 8px;\n  border: 1px solid var(--edge);\n  background: transparent;\n  padding: 8px 11px;\n  min-width: 0;\n  cursor: pointer;\n  box-shadow: none;\n}\n.lm input,\n.lm select {\n  width: 100%;\n  cursor: auto;\n}\n.lm select {\n  cursor: pointer;\n}\n.lm option {\n  background: Canvas;\n  color: CanvasText;\n}\n.lm .lm-btn {\n  justify-content: center;\n  flex: none;\n  font-weight: 500;\n  padding: 7px 12px;\n  font-size: 13px;\n  line-height: 20px;\n  transition: background 0.15s;\n}\n.lm button:hover:not(:disabled) {\n  background: var(--soft);\n}\n.lm button:disabled {\n  opacity: 0.52;\n  cursor: default;\n}\n.lm :focus-visible {\n  outline: 2px solid var(--blue);\n  outline-offset: 2px;\n}\n.lm .primary {\n  background: #365ee4;\n  color: #fff;\n  border-color: transparent;\n  padding-inline: 16px;\n}\n.lm .primary:hover:not(:disabled) {\n  background: #284ac5;\n}\n.lm .plain,\n.lm .link {\n  padding: 4px 6px;\n  border: 0;\n  font-size: 13px;\n  color: var(--dim);\n}\n.lm .link {\n  color: var(--blue);\n}\n.lm .danger {\n  color: light-dark(#be413c, #ff958e);\n}\n.lm .tabs {\n  margin: 14px 0 18px;\n  border-bottom: 1px solid var(--edge);\n  gap: 26px;\n}\n.lm .tabs button {\n  border-radius: 0;\n  border: none;\n  border-bottom: 2px solid transparent;\n  color: var(--dim);\n  font-size: 14px;\n  padding: 10px 1px;\n}\n.lm .tabs [aria-pressed='true'] {\n  border-bottom-color: var(--blue);\n  color: var(--blue);\n  font-weight: 600;\n}\n.lm .hardware {\n  display: grid;\n  align-items: center;\n  grid-template-columns: 1fr minmax(420px, 52%);\n  gap: 12px;\n  font-size: 13px;\n  background: var(--soft);\n  padding: 13px 16px;\n  border-radius: 10px;\n  margin-bottom: 22px;\n  font-variant-numeric: tabular-nums;\n}\n.lm .hardware svg,\n.lm .model svg {\n  color: var(--blue);\n}\n.lm .device svg {\n  flex: none;\n}\n.lm .usage {\n  display: grid;\n  grid-template-columns: 4em 10em minmax(48px, 1fr) 7em;\n  align-items: center;\n  gap: 12px;\n  white-space: nowrap;\n}\n.lm .usage + .usage {\n  margin-top: 6px;\n}\n.lm .usage b,\n.lm .usage small {\n  text-align: right;\n}\n.lm .usage .unavailable {\n  grid-column: 2 / -1;\n}\n.lm .usage meter {\n  width: 100%;\n  height: 12px;\n  min-width: 0;\n}\n.lm .usage meter::-webkit-meter-optimum-value {\n  background: var(--blue);\n}\n.lm .ram meter::-webkit-meter-optimum-value {\n  background: #38ab99;\n}\n.lm .workspace {\n  display: grid;\n  grid-template-columns: minmax(200px, 30%) minmax(0, 1fr);\n  gap: 24px;\n}\n.lm aside > .flex {\n  margin-bottom: 6px;\n}\n.lm .model {\n  display: block;\n  width: 100%;\n  padding: 14px;\n  margin-bottom: 10px;\n  border-radius: 12px;\n}\n.lm .model[aria-pressed='true'] {\n  border-color: color-mix(in srgb, var(--blue) 60%, transparent);\n  background: var(--pale);\n}\n.lm .model strong {\n  display: block;\n  font-size: 15px;\n  margin: 9px 0 6px;\n}\n.lm .model .flex,\n.lm .state {\n  font-size: 12px;\n  color: var(--dim);\n}\n.lm .state {\n  gap: 6px;\n  white-space: nowrap;\n}\n.lm .state i {\n  background: currentColor;\n  width: 7px;\n  height: 7px;\n  border-radius: 100%;\n}\n.lm .ready {\n  color: light-dark(#128360, #50d8ab);\n}\n.lm .loading,\n.lm .stopping {\n  color: var(--blue);\n}\n.lm .panel {\n  border: 1px solid var(--edge);\n  border-radius: 15px;\n  min-width: 0;\n}\n.lm section {\n  padding: 18px 22px;\n}\n.lm section + section {\n  border-top: 1px solid var(--edge);\n}\n.lm .facts,\n.lm .fields {\n  display: grid;\n  grid-template-columns: repeat(4, 1fr);\n  gap: 12px;\n  margin-top: 22px;\n}\n.lm .facts b {\n  font-size: 15px;\n  line-height: 2;\n  font-variant-numeric: tabular-nums;\n}\n.lm .fields {\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  margin: 10px 0 16px;\n  font-size: 13px;\n}\n.lm label select,\n.lm label input {\n  margin-top: 7px;\n}\n.lm .estimate,\n.lm .endpoint {\n  background: var(--soft);\n  border-radius: 9px;\n  padding: 12px 14px;\n  font-size: 12px;\n}\n.lm .endpoint {\n  margin-top: 12px;\n  padding-block: 6px;\n}\n.lm .toggle {\n  width: 100%;\n  padding: 11px 0;\n  border: 0;\n  gap: 14px;\n}\n.lm .toggle + .toggle,\n.lm .item,\n.lm .job {\n  border-top: 1px solid var(--edge);\n  border-radius: 0;\n}\n.lm .toggle > span {\n  width: 34px;\n  flex: none;\n  height: 20px;\n  background: color-mix(in srgb, currentColor 26%, transparent);\n  border-radius: 20px;\n  padding: 3px;\n}\n.lm .toggle > span:after {\n  display: block;\n  content: '';\n  background: white;\n  border-radius: 50%;\n  height: 14px;\n  width: 14px;\n  transition: transform 0.16s;\n}\n.lm .toggle[aria-checked='true'] > span {\n  background: #365ee4;\n}\n.lm .toggle[aria-checked='true'] > span:after {\n  transform: translateX(14px);\n}\n.lm .alert {\n  font-size: 13px;\n  background: var(--pale);\n  padding: 10px 12px;\n  border-radius: 9px;\n  margin: 12px 0;\n  color: var(--blue);\n}\n.lm .warn {\n  background: #dc911717;\n  color: light-dark(#96570b, #ffd184);\n}\n.lm .save {\n  position: sticky;\n  bottom: 12px;\n  display: flex;\n  justify-content: flex-end;\n  padding-top: 10px;\n}\n.lm summary {\n  cursor: pointer;\n}\n.lm .bottom {\n  margin: 14px 0;\n  flex-wrap: wrap;\n}\n.lm .bottom:last-child {\n  margin-bottom: 0;\n}\n.lm .empty {\n  padding: 10% 10px;\n  text-align: center;\n}\n.lm .empty button {\n  margin: 20px auto;\n}\n.lm .empty svg {\n  width: 32px;\n  height: 32px;\n  color: var(--blue);\n}\n.lm .empty button svg {\n  width: 16px;\n  height: 16px;\n  color: inherit;\n}\n.lm .item,\n.lm .job {\n  width: 100%;\n  padding: 14px 5px;\n  border-width: 1px 0 0;\n}\n.lm .item {\n  white-space: normal;\n}\n.lm form,\n.lm .panel input {\n  margin: 12px 0;\n}\n.lm .search select {\n  width: auto;\n}\n.lm .search input {\n  flex: 1;\n}\n.lm .download-location {\n  padding-block: 14px;\n}\n.lm .download-location svg {\n  color: var(--blue);\n}\n.lm .download-location small {\n  overflow-wrap: anywhere;\n}\n.lm .dir-picker form input {\n  flex: 1;\n  margin: 0;\n}\n.lm .dir-actions {\n  flex-wrap: wrap;\n  margin-top: 10px;\n}\n.lm .folders {\n  max-height: 220px;\n  overflow: auto;\n  margin: 8px 0 12px;\n  border-block: 1px solid var(--edge);\n  padding: 6px 0;\n}\n.lm .folders button {\n  width: 100%;\n  justify-content: start;\n  padding: 8px;\n  color: var(--ink);\n}\n.lm .dir-picker [role='alert'] {\n  color: light-dark(#96570b, #ffd184);\n}\n.lm progress {\n  width: 100%;\n  accent-color: var(--blue);\n}\n@container (max-width:850px) {\n  .lm .hardware {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n@container (max-width:720px) {\n  .lm .workspace {\n    grid-template-columns: minmax(0, 1fr);\n    gap: 12px;\n  }\n  .lm aside {\n    max-height: 240px;\n    overflow: auto;\n  }\n  .lm .model {\n    padding: 10px 12px;\n  }\n  .lm .model strong {\n    margin: 3px 0;\n  }\n\n  .lm section {\n    padding: 14px;\n  }\n}\n@container (max-width:480px) {\n  .lm main {\n    padding: 14px 10px 48px;\n  }\n  .lm .facts {\n    grid-template-columns: repeat(2, 1fr);\n  }\n  .lm .hardware {\n    padding: 12px;\n  }\n  .lm .usage {\n    grid-template-columns: auto minmax(36px, 1fr) auto;\n    gap: 8px;\n    font-size: 12px;\n  }\n  .lm .usage meter {\n    grid-row: 1;\n    grid-column: 2;\n  }\n  .lm .usage small:not(.unavailable) {\n    display: none;\n  }\n  .lm .search {\n    flex-wrap: wrap;\n  }\n  .lm .search input {\n    flex-basis: 100%;\n  }\n  .lm .fields {\n    grid-template-columns: 1fr;\n  }\n  .lm .alert {\n    flex-wrap: wrap;\n  }\n}\n\n.lm .perf {\n  border-radius: 12px;\n  padding: 14px 16px;\n  margin: 10px 0 16px;\n  border: 1px solid var(--edge);\n  background: linear-gradient(105deg, var(--pale), transparent);\n  font-size: 13px;\n}\n.lm .perf .flex,\n.lm .engines .flex {\n  flex-wrap: wrap;\n}\n.lm .perf details,\n.lm .expert {\n  margin-top: 12px;\n}\n.lm .perf summary {\n  color: var(--blue);\n  font-size: 13px;\n}\n.lm .perf progress {\n  margin-top: 12px;\n  width: 100%;\n  accent-color: var(--blue);\n}\n.lm .speed-grid {\n  display: grid;\n  grid-template-columns: repeat(4, minmax(0, 1fr));\n  gap: 6px;\n  margin: 10px 0;\n  font-variant-numeric: tabular-nums;\n}\n.lm .speed-grid b {\n  font-size: 16px;\n  letter-spacing: -0.2px;\n}\n.lm .speed-grid div:nth-child(2) b {\n  color: var(--blue);\n}\n.lm .score {\n  padding: 12px 0 4px;\n  margin-top: 10px;\n  border-top: 1px solid var(--edge);\n}\n.lm .engines .score .grow {\n  min-width: 110px;\n}\n.lm .perf-mode {\n  font-size: 13px;\n  display: block;\n}\n.lm .expert {\n  font-size: 13px;\n}\n.lm .engines .fields input {\n  margin: 7px 0 0;\n}\n@container (max-width:900px) {\n  .lm .speed-grid {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n}\n@container (max-width:430px) {\n  .lm .tabs {\n    gap: 14px;\n  }\n  .lm .tabs button {\n    padding-inline: 2px;\n  }\n  .lm .perf {\n    padding: 12px;\n  }\n}\n\n.lm .core-list h3 {\n  margin: 0;\n}\n.lm .core-list small,\n.lm .core-list summary {\n  overflow-wrap: anywhere;\n}\n.lm .core-list .score {\n  padding: 16px 0 6px;\n  margin-top: 14px;\n}\n.lm .core-list .state {\n  font-size: 12px;\n}\n.lm .core-list details {\n  margin-top: 10px;\n  font-size: 13px;\n}\n.lm .core-list summary {\n  color: var(--blue);\n}\n.lm .core-row label {\n  display: block;\n  margin: 12px 0;\n}\n.lm .core-row select {\n  max-width: 100%;\n  display: block;\n  margin-top: 6px;\n  width: 100%;\n}\n.lm .core-row .flex input {\n  width: 12em;\n  min-width: 0;\n}\n.lm .core-files {\n  max-height: 200px;\n  overflow: auto;\n}\n.lm .core-files .plain {\n  display: flex;\n  white-space: normal;\n  overflow-wrap: anywhere;\n  text-align: left;\n}\n.lm .perf .flex .grow {\n  overflow-wrap: anywhere;\n  min-width: 0;\n}\n"
 const React = require("react");
 const { useState, useEffect, useRef } = React;
 const PANEL_ID = "local-models";
@@ -49,7 +49,9 @@ function Btn({ icon, kind = "", children, ...props }) {
 }
 async function call(op, args = {}, signal) {
   try {
-    const timeout = AbortSignal.timeout(["snapshot", "logs"].includes(op) ? 2e4 : 6e5);
+    const timeout = AbortSignal.timeout(
+      ["benchmark", "installCore"].includes(op) ? 36e5 : ["snapshot", "logs"].includes(op) ? 2e4 : 6e5
+    );
     const r = await fetch("/local-models/api", {
       method: "POST",
       headers: { "content-type": "application/json", "x-local-models": "1" },
@@ -72,7 +74,7 @@ function useService() {
     error(r.ok ? "" : r.error);
     if (r.ok) set(r);
   }
-  const fast = busy || data?.running[0]?.phase === "loading" || data?.jobs.some((j) => j.state === "running");
+  const fast = busy || data?.benchmark || data?.coreInfo?.task || data?.coreSession || data?.running[0]?.phase === "loading" || data?.jobs.some((j) => j.state === "running");
   const interval = fast ? 1400 : data?.running.length ? 3e3 : 6e3;
   useEffect(() => {
     let cancelled = false, timer;
@@ -89,7 +91,7 @@ function useService() {
     };
   }, [interval]);
   async function act(op, args, text) {
-    if (lock.current && op !== "stop") return;
+    if (lock.current && !["stop", "stopCore"].includes(op)) return;
     lock.current = true;
     working(op);
     if (op === "setContext") pending(args);
@@ -172,7 +174,7 @@ function Action({ s, m }) {
     {
       kind: live ? "" : "primary",
       icon: live ? "stop" : "start",
-      disabled: !cancel && (!!s.busy || !live && (m.missing || !s.data.serverExeFound)),
+      disabled: !cancel && (!!s.busy || !!s.data.coreSession || !live && (m.missing || !s.data.serverExeFound || !!s.data.benchmark)),
       onClick: () => {
         if (current && !live && !window.confirm("将停止当前运行的模型并启动 " + title(m) + "，继续吗？"))
           return;
@@ -186,6 +188,298 @@ function Action({ s, m }) {
     cancel ? "取消加载" : live ? "停止" : current ? "切换并启动" : "启动模型"
   );
 }
+const perfModes = {
+  manual: "手动 / 专家",
+  smart: "智能",
+  speed: "极速",
+  long: "长上下文",
+  light: "低占用"
+};
+const rate = (n) => Number.isFinite(n) ? n.toFixed(1) : "—";
+const secs = (n) => Number.isFinite(n) ? (n / 1e3).toFixed(2) + " s" : "—";
+const engineName = (x) => x === "tandem" ? "tandem.cpp" : "llama.cpp";
+function Measurements({ row }) {
+  return /* @__PURE__ */ React.createElement("div", { className: "speed-grid" }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("small", null, "输入 t/s"), /* @__PURE__ */ React.createElement("b", null, rate(row?.pp))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("small", null, "生成 t/s"), /* @__PURE__ */ React.createElement("b", null, rate(row?.tps))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("small", null, row?.firstMs ? "首字等待" : "输入耗时"), /* @__PURE__ */ React.createElement("b", null, secs(row?.firstMs ?? row?.promptMs))), row?.loadMs != null ? /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("small", null, "加载用时"), /* @__PURE__ */ React.createElement("b", null, secs(row.loadMs))) : /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("small", null, "输出 token"), /* @__PURE__ */ React.createElement("b", null, row?.output ?? "—")));
+}
+function BenchPanel({ m, s, live, dirty }) {
+  const task = s.data.benchmark;
+  const running = task?.id === m.id;
+  const report = m.bench;
+  const stale = report && report.key !== m.launch?.benchKey;
+  const [open, expand] = useState(false);
+  const rows = running ? task.rows : report?.rows;
+  const mode = m.mode || "manual";
+  const used = m.launch?.tuned;
+  const row = report?.rows?.find((x) => x.label === used);
+  const enabled = !(dirty || s.busy || s.data.running.length || s.data.coreSession || task);
+  async function run() {
+    if (!confirm(
+      "将用本机模型依次测试不同配置，可能需要几分钟。仅发送固定的测试题，不使用聊天记录。完成后保留手动参数，可在性能模式中选择结果。"
+    ))
+      return;
+    expand(true);
+    await s.act("benchmark", { id: m.id }, "本机跑分完成");
+  }
+  return /* @__PURE__ */ React.createElement("div", { className: "perf" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("div", { className: "grow" }, /* @__PURE__ */ React.createElement("b", null, engineName(m.launch?.engine), " · ", perfModes[mode]), /* @__PURE__ */ React.createElement("small", null, m.launch?.tuningNote || (used ? used + " · " + k(m.launch.contextSize) : live ? "当前会话" : report ? stale ? "参数已变更，请重新跑分" : "已保存本机结果" : "比较首字、速度和内存峰值"))), live?.phase === "ready" && /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      disabled: !!s.busy,
+      onClick: () => {
+        if (confirm("将向当前本机模型发送三道测试题，可能短暂占用推理资源。继续吗？"))
+          s.act("quickTest", { id: m.id }, "测速完成");
+      }
+    },
+    s.busy === "quickTest" ? "测速中…" : "当前测速"
+  ), running ? /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      onClick: async () => {
+        await call("cancelBenchmark", { id: m.id });
+        await s.refresh();
+      }
+    },
+    "取消跑分"
+  ) : !live && /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      disabled: !enabled,
+      onClick: run,
+      title: dirty ? "请先保存参数" : s.data.running.length ? "请先停止运行中的模型" : "本机性能测试"
+    },
+    report ? "重新跑分" : "一键跑分"
+  )), running && /* @__PURE__ */ React.createElement("div", { role: "status" }, /* @__PURE__ */ React.createElement("progress", { max: task.total || 1, value: task.rows.length }), /* @__PURE__ */ React.createElement("small", null, task.index ? task.index + "/" + task.total + " · " + task.label + " · " : "", task.stage)), live?.phase === "ready" && /* @__PURE__ */ React.createElement(React.Fragment, null, live.timing ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Measurements, { row: live.timing }), /* @__PURE__ */ React.createElement("small", null, live.timing.progress != null ? "输入处理中 · " + Math.round(live.timing.progress * 100) + "%" : "最近一轮 · 服务日志统计")) : /* @__PURE__ */ React.createElement("small", null, "等待服务返回本轮速度数据"), live.test && /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "当前配置测速 · 首字 ", secs(live.test.firstMs)), /* @__PURE__ */ React.createElement(Measurements, { row: live.test }), /* @__PURE__ */ React.createElement("small", null, "本次测速 · 输入 ", live.test.input, " tokens")), !live.test && row?.ok && /* @__PURE__ */ React.createElement("small", null, "跑分首字 ", secs(row.firstMs), " · 输入 ", row.input, " tokens")), rows?.length > 0 && /* @__PURE__ */ React.createElement("details", { open, onToggle: (e) => expand(e.currentTarget.open) }, /* @__PURE__ */ React.createElement("summary", null, "查看跑分结果 · ", rows.length, " 组"), !running && /* @__PURE__ */ React.createElement("small", null, new Date(report.at).toLocaleString(), " · ", stale ? "历史配置" : "本机测试"), rows.map((r) => /* @__PURE__ */ React.createElement("div", { key: r.label, className: "score" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("b", { className: "grow" }, r.label, " · ", k(r.contextSize)), /* @__PURE__ */ React.createElement("small", null, !r.ok ? "未通过" : r.unstable ? "偏慢，未推荐" : "已通过 " + r.quality + "/3")), r.ok ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Measurements, { row: r }), /* @__PURE__ */ React.createElement("small", null, engineName(r.options.engine), " · ", r.options.kvType, " ·", " ", r.options.speculative ? "MTP ×" + r.options.drafts : "MTP 关", " · ", r.input, " ", "tokens"), /* @__PURE__ */ React.createElement("small", null, "整机采样峰值　", r.peakGpu ? "显存 " + sizes(r.peakGpu * 2 ** 20) + "　" : "", "内存", " ", sizes(r.peakRam * 2 ** 20))) : /* @__PURE__ */ React.createElement("small", null, r.error))), /* @__PURE__ */ React.createElement("small", null, "首字和输入取检索题，生成速度综合代码与检索题。校验检查算术、函数签名和标记召回，不代表综合能力。")));
+}
+function Expert({ s, m, v, plan, change }) {
+  const [caps, setCaps] = useState();
+  const e = v.engine === "auto" ? plan.engine : v.engine;
+  const help = caps?.[e || "llama"];
+  const pick = (key, label, values, unit = "") => /* @__PURE__ */ React.createElement("label", null, label, /* @__PURE__ */ React.createElement(
+    "select",
+    {
+      disabled: !!s.busy,
+      value: v[key],
+      onChange: (e2) => change({ [key]: Number(e2.target.value) })
+    },
+    values.map((x) => /* @__PURE__ */ React.createElement("option", { key: x, value: x }, x ? x + unit : "默认"))
+  ));
+  return /* @__PURE__ */ React.createElement(
+    "details",
+    {
+      className: "expert",
+      onToggle: (e2) => {
+        if (e2.currentTarget.open && !caps) call("engines").then(setCaps);
+      }
+    },
+    /* @__PURE__ */ React.createElement("summary", null, "专家参数"),
+    /* @__PURE__ */ React.createElement("div", { className: "fields" }, /* @__PURE__ */ React.createElement("label", null, "推理引擎", /* @__PURE__ */ React.createElement(
+      "select",
+      {
+        value: v.engine,
+        disabled: !!s.busy,
+        onChange: (e2) => change({ engine: e2.target.value })
+      },
+      /* @__PURE__ */ React.createElement("option", { value: "auto" }, "自动"),
+      /* @__PURE__ */ React.createElement("option", { value: "llama", disabled: !s.data.serverExe }, "llama.cpp"),
+      /* @__PURE__ */ React.createElement("option", { value: "tandem", disabled: !plan.tandemOK || !s.data.tandemExe }, "tandem.cpp", !s.data.tandemExe ? " · 未安装" : !plan.tandemOK ? " · 不适用" : "")
+    )), pick("threads", "CPU 线程", [0, 2, 4, 6, 8, 12, 16, 24, 32]), pick("batch", "单会话批大小", [0, 128, 256, 512, 1024, 2048]), plan.hasDraftHead && v.speculative && pick("drafts", "每步草稿数", [1, 2, 3, 4]), plan.hasDraftHead && v.speculative && (help?.window || v.draftWindow > 0) && pick("draftWindow", "草稿窗口", [0, 4096, 8192, 16384, 32768])),
+    /* @__PURE__ */ React.createElement("small", null, "默认沿用引擎配置。指定批大小时使用单会话，微批上限 128。", help?.pq ? "当前引擎支持 PQ2_0M。" : "")
+  );
+}
+function NativeFile({ path, setPath, start }) {
+  const [listing, set] = useState(null);
+  async function browse(path2) {
+    const r = await call("browse", { path: path2, basalt: true });
+    set(r);
+  }
+  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, "Basalt 模型文件", /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement(
+    "input",
+    {
+      className: "grow",
+      placeholder: "选择 .basalt 文件",
+      value: path,
+      onChange: (e) => setPath(e.target.value.replaceAll('"', ""))
+    }
+  ), /* @__PURE__ */ React.createElement(Btn, { icon: "folder", onClick: () => listing ? set(null) : browse(start || "") }, listing ? "收起" : "浏览"))), listing && /* @__PURE__ */ React.createElement("div", { className: "core-files" }, /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: () => browse("") }, "此电脑"), listing.path && /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: () => browse(listing.parent || "") }, "上一级"), /* @__PURE__ */ React.createElement("small", null, listing.error || listing.path), listing.entries?.map((f) => /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      key: f.path,
+      icon: f.kind === "dir" ? "folder" : "cube",
+      kind: "plain",
+      onClick: () => f.kind === "dir" ? browse(f.path) : (setPath(f.path), set(null))
+    },
+    f.name
+  )), !listing.entries?.length && listing.ok && /* @__PURE__ */ React.createElement("small", null, "未找到 .basalt 文件")));
+}
+function CoreRow({ s, item, pending }) {
+  const { data: d } = s;
+  const [path, setPath] = useState("");
+  const [selected, choose] = useState("");
+  const [windowK, resize] = useState(8);
+  const id = item.id;
+  const info = d.coreInfo;
+  const task = info.task?.id === id ? info.task : null;
+  const locked = !!(s.busy || pending || info.checking || info.task || d.coreSession || d.benchmark);
+  const basalt = id === "basalt";
+  const choices = d.models.filter((m) => item.choices.includes(m.id));
+  const model = choices.find((m) => m.id === selected) || choices[0];
+  const label = !item.ready ? item.current ? "修复" : "安装" : item.update ? "更新" : "";
+  const active = d.coreSession?.core === id;
+  const status = !item.ready ? item.current ? "文件不完整" : "未安装" : item.update ? "有更新" : item.latest ? "已是最新" : "已安装";
+  function install() {
+    const extra = id === "strata" ? "" : "另含服务代码、独立 Python 及依赖" + (item.extra ? "和 CUDA 运行库" : "") + "。";
+    if (!confirm(
+      label + " " + item.name + " " + item.latest + "？\n将从官方仓库下载并执行命令行自检，内核包 " + sizes(item.size) + "。" + extra + "\n安装位置 " + info.root + "\n不下载模型，不启动桌面或浏览器。"
+    ))
+      return;
+    s.act("installCore", { core: id, key: item.key }, item.name + " 已" + label);
+  }
+  return /* @__PURE__ */ React.createElement("div", { className: "score core-row" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("div", { className: "grow" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("b", null, item.name), /* @__PURE__ */ React.createElement("span", { className: "state " + (item.ready ? "ready" : "") }, /* @__PURE__ */ React.createElement("i", null), active ? d.coreSession.stage : status)), /* @__PURE__ */ React.createElement("small", null, item.current || item.latest || item.repo, item.update ? " → " + item.latest : "", item.latest && label ? " · 内核包 " + sizes(item.size) : "")), !task && label && /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      icon: "down",
+      kind: "primary",
+      disabled: locked || !item.latest || !!item.blocked || !info.root,
+      onClick: install
+    },
+    label
+  ), item.previous && /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      disabled: locked,
+      title: item.previous,
+      onClick: () => confirm("切换到 " + item.previous + "？") && s.act("rollbackCore", { core: id }, "已切换版本")
+    },
+    "回退"
+  )), /* @__PURE__ */ React.createElement("small", null, item.models), item.blocked && /* @__PURE__ */ React.createElement("small", null, item.blocked), item.error && /* @__PURE__ */ React.createElement("small", { role: "alert" }, item.error), task && /* @__PURE__ */ React.createElement("div", { className: "perf" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("div", { className: "grow" }, task.stage, task.done ? " · " + sizes(task.done) + (task.total ? " / " + sizes(task.total) : "") : ""), /* @__PURE__ */ React.createElement(Btn, { onClick: () => call("cancelCore") }, "取消")), /* @__PURE__ */ React.createElement("progress", { max: task.total || 1, value: task.total ? task.done : void 0 })), item.ready && !active && !item.blocked && (!basalt && !choices.length ? /* @__PURE__ */ React.createElement("small", null, "已安装的模型中暂无匹配项") : /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "启动模型"), basalt ? /* @__PURE__ */ React.createElement(NativeFile, { start: d.downloadDir, path, setPath }) : /* @__PURE__ */ React.createElement("label", null, "本地 GGUF", /* @__PURE__ */ React.createElement("select", { value: model?.id, onChange: (e) => choose(e.target.value) }, choices.map((m) => /* @__PURE__ */ React.createElement("option", { key: m.id, value: m.id }, m.name)))), /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("label", { className: "grow" }, "上下文", /* @__PURE__ */ React.createElement("select", { value: windowK, onChange: (e) => resize(Number(e.target.value)) }, [2, 4, 8, 16, 32, 64, 128].map((n) => /* @__PURE__ */ React.createElement("option", { key: n, value: n }, n, "K")))), /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      kind: "primary",
+      icon: "start",
+      disabled: locked || !!d.running.length || (basalt ? !path : !model),
+      onClick: () => s.act(
+        "startCore",
+        { core: id, path, modelId: model?.id, contextSize: windowK * 1024 },
+        "对话自检通过，已接入模型菜单"
+      )
+    },
+    "启动"
+  )), /* @__PURE__ */ React.createElement("small", null, d.running.length ? "请先停止已运行的模型" : "本机文本服务 · 启动时发送一条固定短消息验证对话"))), item.dir && /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "安装位置"), /* @__PURE__ */ React.createElement("small", null, item.dir), /* @__PURE__ */ React.createElement("small", null, item.repo)));
+}
+function CoreList({ s }) {
+  const [pending, wait] = useState(false);
+  const info = s.data.coreInfo;
+  async function check(force) {
+    wait(true);
+    const r = await call("checkCores", { force });
+    if (!r.ok) s.say({ msg: r.error, warn: true });
+    await s.refresh();
+    wait(false);
+  }
+  useEffect(() => {
+    if (info && !info.error && !info.task) check(false);
+  }, []);
+  if (info?.error) return /* @__PURE__ */ React.createElement("section", { role: "alert" }, info.error);
+  if (!info) return /* @__PURE__ */ React.createElement("section", null, "请重新启动 Harness 加载内核管理功能。");
+  return /* @__PURE__ */ React.createElement("section", { className: "core-list" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("h3", { className: "grow" }, "推理内核"), /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      icon: "refresh",
+      disabled: pending || info.checking || !!info.task,
+      onClick: () => check(true)
+    },
+    pending || info.checking ? "检查中…" : "检查更新"
+  )), /* @__PURE__ */ React.createElement("small", null, "Windows x64 · NVIDIA　只运行后台服务，直接在 Harness 中对话。"), info.items.map((item) => /* @__PURE__ */ React.createElement(CoreRow, { key: item.id, s, item, pending })), /* @__PURE__ */ React.createElement("div", { className: "score" }, /* @__PURE__ */ React.createElement("small", null, info.root ? "安装目录　" + info.root : "请先在模型市场设置本机下载目录"), info.at > 0 && /* @__PURE__ */ React.createElement("small", null, "上次检查　", new Date(info.at).toLocaleString())));
+}
+function CoreSession({ s }) {
+  const m = s.data.coreSession;
+  if (!m) return null;
+  return /* @__PURE__ */ React.createElement("div", { className: "perf" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("div", { className: "grow" }, /* @__PURE__ */ React.createElement("b", null, m.source, " · ", m.stage), /* @__PURE__ */ React.createElement("small", null, m.name, " · ", k(m.contextSize))), m.ready && /* @__PURE__ */ React.createElement(Btn, { disabled: !!s.busy, onClick: () => s.act("testCore", {}, "测速完成") }, "测速"), /* @__PURE__ */ React.createElement(Btn, { icon: "stop", onClick: () => s.act("stopCore", {}, "已停止内核") }, m.ready ? "停止" : "取消启动")), m.measurement && /* @__PURE__ */ React.createElement(Measurements, { row: m.measurement }));
+}
+function Connections({ s }) {
+  const { data: d } = s;
+  const [source, setSource] = useState("Strata"), [port, setPort] = useState("8080"), [id, setId] = useState(""), [ids, setIds] = useState([]), [context, setContext] = useState(""), [caps, show] = useState(null), [error, fail] = useState(""), [loading, wait] = useState(false);
+  useEffect(() => {
+    call("engines").then(show);
+  }, []);
+  async function find() {
+    wait(true);
+    fail("");
+    setId("");
+    setIds([]);
+    const r = await call("discover", { port: Number(port) });
+    wait(false);
+    if (!r.ok) return fail("未连接。请检查服务和端口。" + r.error);
+    setIds(r.ids);
+    setId(r.ids[0]);
+  }
+  return /* @__PURE__ */ React.createElement("div", { className: "panel engines" }, /* @__PURE__ */ React.createElement(CoreList, { s }), /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("h3", null, "本地运行库"), ["llama", "tandem"].map((name) => {
+    const engine = caps?.[name];
+    return /* @__PURE__ */ React.createElement("div", { key: name, className: "score" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("b", { className: "grow" }, engineName(name)), /* @__PURE__ */ React.createElement("span", { className: "state " + (engine?.available ? "ready" : "") }, /* @__PURE__ */ React.createElement("i", null), !caps ? "检测中" : engine?.available ? "已找到" : "未找到")), /* @__PURE__ */ React.createElement("small", null, engine?.path || (name === "tandem" ? "为支持的 MoE 模型配置 tandemExe 或 TANDEM_SERVER" : "配置 serverExe 或 LLAMA_SERVER")), engine?.available && /* @__PURE__ */ React.createElement("small", null, [engine.mtp && "MTP", engine.window && "独立草稿窗口", engine.pq && "PQ2_0M"].filter(Boolean).join(" · ") || "未检测到扩展参数"));
+  })), /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "高级 · 手动接入其他本机服务"), /* @__PURE__ */ React.createElement("small", null, "仅接入已加载模型、只监听 127.0.0.1 的 OpenAI 兼容服务。插件不传递密钥， 请保留对外服务的认证。断开连接不会停止外部程序。"), /* @__PURE__ */ React.createElement("div", { className: "fields" }, /* @__PURE__ */ React.createElement("label", null, "引擎名称", /* @__PURE__ */ React.createElement("select", { value: source, disabled: loading, onChange: (e) => setSource(e.target.value) }, d.sources?.map((n) => /* @__PURE__ */ React.createElement("option", { key: n }, n)))), /* @__PURE__ */ React.createElement("label", null, "本机端口", /* @__PURE__ */ React.createElement(
+    "input",
+    {
+      value: port,
+      type: "number",
+      min: "1024",
+      max: "65535",
+      disabled: loading,
+      onChange: (e) => {
+        setPort(e.target.value);
+        setId("");
+        setIds([]);
+      }
+    }
+  ))), /* @__PURE__ */ React.createElement(Btn, { disabled: !!s.busy || loading, onClick: find, icon: "search" }, loading ? "检测中…" : "检测模型"), error && /* @__PURE__ */ React.createElement("p", { role: "alert" }, error), !!ids.length && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "fields" }, /* @__PURE__ */ React.createElement("label", null, "服务模型", /* @__PURE__ */ React.createElement("select", { value: id, onChange: (e) => setId(e.target.value) }, ids.map((n) => /* @__PURE__ */ React.createElement("option", { key: n }, n)))), /* @__PURE__ */ React.createElement("label", null, "实际上下文（K）", /* @__PURE__ */ React.createElement(
+    "input",
+    {
+      type: "number",
+      min: ".5",
+      step: ".5",
+      max: "1024",
+      value: context,
+      placeholder: "按外部引擎实际设置填写",
+      onChange: (e) => setContext(e.target.value)
+    }
+  ))), /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      kind: "primary",
+      disabled: !!s.busy || !id || !(Number(context) >= 0.5),
+      onClick: async () => {
+        const r = await s.act(
+          "attach",
+          {
+            source,
+            port: Number(port),
+            remoteId: id,
+            contextSize: Number(context) * 1024
+          },
+          "已接入对话模型菜单"
+        );
+        if (r?.ok) {
+          setId("");
+          setIds([]);
+        }
+      }
+    },
+    "接入对话"
+  )))), d.connections?.map((c) => /* @__PURE__ */ React.createElement("section", { key: c.id }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("div", { className: "grow" }, /* @__PURE__ */ React.createElement("b", null, c.source, " · ", c.name), /* @__PURE__ */ React.createElement("small", null, "127.0.0.1:", c.port, " · ", k(c.launch.contextSize), " · ", c.remoteId)), /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      disabled: !!s.busy,
+      onClick: () => s.act("checkExternal", { id: c.id }, "测速完成")
+    },
+    "测速"
+  ), /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      kind: "plain",
+      disabled: !!s.busy,
+      onClick: () => s.act("detach", { id: c.id }, "已断开，外部服务保持运行")
+    },
+    "断开"
+  )), c.measurement && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Measurements, { row: c.measurement }), /* @__PURE__ */ React.createElement("small", null, c.measurement.estimated ? "按流式用量和耗时估算，输入含首字开销 · " : "", new Date(c.measurement.at).toLocaleString())), d.syncErrors[c.id] && /* @__PURE__ */ React.createElement("small", null, d.syncErrors[c.id]))));
+}
 const emptyDraft = {};
 function Settings({ s, m, live }) {
   const p = m.launch || {};
@@ -193,10 +487,16 @@ function Settings({ s, m, live }) {
   const saving = s.pendingContext?.id === id;
   const defaults = {
     contextSize: saving ? s.pendingContext.contextSize : m.contextSize ?? null,
-    kvType: m.kvType || p.kvType || "q4_0",
+    kvType: m.kvType || "q4_0",
+    mode: m.mode || "manual",
+    engine: m.engine || "auto",
+    threads: m.threads || 0,
+    batch: m.batch || 0,
+    drafts: m.drafts || 1,
+    draftWindow: m.draftWindow || 0,
     attachProjector: !!p.mmproj,
     disableThinking: !!(m.disableThinking ?? p.disableThinking),
-    speculative: !!p.speculative,
+    speculative: m.speculative ?? p.manualSpeculative ?? !!p.speculative,
     label: m.archLabel || ""
   };
   const { draft = emptyDraft, custom = false } = s.forms[id] || {};
@@ -204,7 +504,7 @@ function Settings({ s, m, live }) {
   const v = { ...defaults, ...draft };
   const change = (patch, isCustom = custom) => {
     setPreview(null);
-    edit({ ...draft, ...patch }, isCustom);
+    edit({ ...draft, mode: "manual", ...patch }, isCustom);
   };
   function chooseContext(value) {
     if (value === "custom") {
@@ -239,7 +539,7 @@ function Settings({ s, m, live }) {
     };
   }, [draft, dirty, saving, id, m.contextSize]);
   const plan = preview?.plan || p;
-  const invalid = preview && (!preview.ok || !plan.contextSize || v.speculative && !plan.speculative);
+  const invalid = preview && (!preview.ok || !plan.contextSize || v.mode === "manual" && draft.speculative && !plan.speculative || v.mode !== "manual" && !plan.tuned);
   const opts = [
     .../* @__PURE__ */ new Set([
       ...p.tiers || [4096, 8192, 16384, 32768],
@@ -251,8 +551,33 @@ function Settings({ s, m, live }) {
   const planning = !ready || dirty && preview?.plan;
   const warnings = (plan.warnings || []).filter((message) => message !== plan.budgetWarning);
   const showEstimate = planning && plan.estimatedVramBytes > 0;
-  const warn = saving ? "" : preview?.error || warnings.join(" ") || (!plan.contextSize ? "暂无启动参数" : "");
-  return /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("h3", { className: "grow" }, "启动参数"), dirty && /* @__PURE__ */ React.createElement(Btn, { kind: "plain", onClick: () => edit({}, false) }, "还原")), /* @__PURE__ */ React.createElement("div", { className: "fields" }, /* @__PURE__ */ React.createElement("label", null, "上下文窗口", /* @__PURE__ */ React.createElement(
+  const warn = saving ? "" : preview?.error || plan.tuningNote || warnings.join(" ") || (!plan.contextSize ? "暂无启动参数" : "");
+  return /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("h3", { className: "grow" }, "启动参数"), dirty && /* @__PURE__ */ React.createElement(Btn, { kind: "plain", onClick: () => edit({}, false) }, "还原")), /* @__PURE__ */ React.createElement(BenchPanel, { s, m, live, dirty }), /* @__PURE__ */ React.createElement("label", { className: "perf-mode" }, "性能模式", /* @__PURE__ */ React.createElement(
+    "select",
+    {
+      value: v.mode,
+      disabled: !!s.busy,
+      onChange: (e) => change({ mode: e.target.value })
+    },
+    Object.entries(perfModes).map(([key, label]) => {
+      const pick = m.bench?.key === p.benchKey ? m.bench?.picks?.[key] : null;
+      return /* @__PURE__ */ React.createElement(
+        "option",
+        {
+          key,
+          value: key,
+          disabled: key !== "manual" && (!pick || Object.keys(draft).some((k2) => k2 !== "mode" && draft[k2] !== defaults[k2]))
+        },
+        label,
+        key === "manual" ? "" : pick ? " · " + pick : " · 需跑分"
+      );
+    })
+  )), v.mode !== "manual" && (plan.tuned || plan.tuningNote) && /* @__PURE__ */ React.createElement("small", null, plan.tuned ? engineName(plan.engine) + " · " + k(plan.contextSize) + " · " + plan.kvType + (plan.speculative ? " · MTP ×" + plan.drafts : " · MTP 关闭") : plan.tuningNote, "。手动修改参数会退出实测模式。"), v.mode !== "manual" && /* @__PURE__ */ React.createElement("small", null, {
+    smart: "综合首字、输入和生成用时，按约 2K 输入、128 输出排序。",
+    speed: "优先选择实测生成速度最高的配置。",
+    long: "在通过测试的配置中优先选择较长窗口，不改变手动上下文。",
+    light: "优先降低整卡显存峰值，CPU 模式比较系统内存。"
+  }[v.mode]), plan.hybrid && /* @__PURE__ */ React.createElement("small", null, "tandem.cpp 自动分配显存、内存与磁盘缓存，上下文自动档最高 16K。请实测可用速度。"), /* @__PURE__ */ React.createElement("div", { className: "fields" }, /* @__PURE__ */ React.createElement("label", null, "上下文窗口", /* @__PURE__ */ React.createElement(
     "select",
     {
       disabled: !!s.busy,
@@ -272,7 +597,19 @@ function Settings({ s, m, live }) {
       value: v.contextSize / 1024 || "",
       onChange: (e) => change({ contextSize: Math.round(+e.target.value * 1024) })
     }
-  )), /* @__PURE__ */ React.createElement("label", null, "KV 缓存精度", /* @__PURE__ */ React.createElement("select", { value: v.kvType, onChange: (e) => change({ kvType: e.target.value }) }, ["q4_0", "q8_0", "f16"].map((x) => /* @__PURE__ */ React.createElement("option", { key: x }, x))))), showEstimate && /* @__PURE__ */ React.createElement("div", { className: "estimate prediction flex" }, /* @__PURE__ */ React.createElement("div", { className: "grow" }, live && dirty ? "重启后模型预计占用" : "模型预计占用", hw?.backend === "cpu" || plan.gpuLayers === 0 ? "内存" : "显存", " ", sizes(plan.estimatedVramBytes), /* @__PURE__ */ React.createElement("small", null, "自动 ", k(plan.recommended), " · 权重及视觉 ", sizes(plan.weightsBytes), " · KV", " ", sizes(plan.estimatedVramBytes - plan.weightsBytes))), v.contextSize !== null && /* @__PURE__ */ React.createElement(Btn, { kind: "link", disabled: !!s.busy, onClick: () => chooseContext("auto") }, "使用自动值")), warn && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, warn), /* @__PURE__ */ React.createElement(
+  )), /* @__PURE__ */ React.createElement("label", null, "KV 缓存精度", /* @__PURE__ */ React.createElement(
+    "select",
+    {
+      value: v.mode === "manual" ? v.kvType : plan.kvType || v.kvType,
+      onChange: (e) => change({ kvType: e.target.value })
+    },
+    [
+      "q4_0",
+      "q8_0",
+      "f16",
+      ...!plan.hybrid && s.data.supportsPQ || v.kvType === "pq2_0m" || plan.kvType === "pq2_0m" ? ["pq2_0m"] : []
+    ].map((x) => /* @__PURE__ */ React.createElement("option", { key: x }, x))
+  ))), showEstimate && /* @__PURE__ */ React.createElement("div", { className: "estimate prediction flex" }, /* @__PURE__ */ React.createElement("div", { className: "grow" }, live && dirty ? "重启后模型预计占用" : "模型预计占用", hw?.backend === "cpu" || plan.gpuLayers === 0 ? "内存" : "显存", " ", sizes(plan.estimatedVramBytes), /* @__PURE__ */ React.createElement("small", null, "自动 ", k(plan.recommended), " · 权重及视觉 ", sizes(plan.weightsBytes), " · KV", " ", sizes(plan.estimatedVramBytes - plan.weightsBytes))), v.contextSize !== null && /* @__PURE__ */ React.createElement(Btn, { kind: "link", disabled: !!s.busy, onClick: () => chooseContext("auto") }, "使用自动值")), warn && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, warn), /* @__PURE__ */ React.createElement(
     Toggle,
     {
       text: "思考模式",
@@ -288,14 +625,14 @@ function Settings({ s, m, live }) {
       disabled: !plan.mmprojAvailable,
       onChange: (x) => change({ attachProjector: x })
     }
-  ), p.hasDraftHead && /* @__PURE__ */ React.createElement(
+  ), p.hasDraftHead && !plan.hybrid && /* @__PURE__ */ React.createElement(
     Toggle,
     {
       text: "MTP 投机解码",
-      checked: v.speculative,
+      checked: v.mode === "manual" ? v.speculative : !!plan.speculative,
       onChange: (x) => change({ speculative: x })
     }
-  ), dirty && /* @__PURE__ */ React.createElement("div", { className: "save" }, /* @__PURE__ */ React.createElement(
+  ), v.mode === "manual" && /* @__PURE__ */ React.createElement(Expert, { s, m, v, plan, change }), dirty && /* @__PURE__ */ React.createElement("div", { className: "save" }, /* @__PURE__ */ React.createElement(
     Btn,
     {
       kind: "primary",
@@ -331,7 +668,7 @@ function Details({ s, m }) {
   return /* @__PURE__ */ React.createElement("div", { className: "panel" }, /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement(State, { live }), /* @__PURE__ */ React.createElement("small", { className: "grow" }, live?.readyAt ? "启动用时 " + ((live.readyAt - live.since) / 1e3).toFixed(1) + " 秒" : ""), /* @__PURE__ */ React.createElement(Action, { s, m })), /* @__PURE__ */ React.createElement("h2", null, title(m)), /* @__PURE__ */ React.createElement("small", { className: "path", title: m.path }, m.name), /* @__PURE__ */ React.createElement("div", { className: "facts" }, [
     ["文件大小", sizes(m.sizeBytes)],
     ["原生上下文", k(m.contextTrain)],
-    ["GPU 层数", p.gpuLayers ?? "—"],
+    ["GPU 层数", p.hybrid ? "自动" : p.gpuLayers ?? "—"],
     ["端口", m.port]
   ].map(([a, b]) => /* @__PURE__ */ React.createElement("div", { key: a }, /* @__PURE__ */ React.createElement("small", null, a), /* @__PURE__ */ React.createElement("b", null, b)))), live?.phase === "ready" && /* @__PURE__ */ React.createElement("div", { className: "flex endpoint" }, /* @__PURE__ */ React.createElement("code", { className: "grow" }, live.endpoint), /* @__PURE__ */ React.createElement(Copy, { value: live.endpoint })), (m.missing || d.launchFailures[id]) && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, m.missing ? "模型文件不存在，请检查路径。" : d.launchFailures[id], /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: logs }, "查看日志")), d.syncErrors[id] && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, d.syncErrors[id], /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: () => s.act("sync", { id }, "同步成功") }, "重新同步")), log !== null && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("b", { className: "grow" }, "最近日志"), /* @__PURE__ */ React.createElement(Btn, { icon: "refresh", title: "刷新日志", onClick: logs }), /* @__PURE__ */ React.createElement(Btn, { icon: "close", title: "关闭日志", onClick: () => setLog(null) })), /* @__PURE__ */ React.createElement(
     "pre",
@@ -353,7 +690,7 @@ function Details({ s, m }) {
   ), m.lanAccess && /* @__PURE__ */ React.createElement(React.Fragment, null, d.lanAddresses.map((ip) => {
     const value = "http://" + ip + ":" + m.port + "/v1";
     return /* @__PURE__ */ React.createElement("div", { key: ip }, /* @__PURE__ */ React.createElement("code", null, value), /* @__PURE__ */ React.createElement(Copy, { value }));
-  }), /* @__PURE__ */ React.createElement(Btn, { onClick: () => lan(true, true) }, "重置密钥"))), /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "文件与服务"), /* @__PURE__ */ React.createElement("p", null, "模型路径"), /* @__PURE__ */ React.createElement("code", null, m.path), /* @__PURE__ */ React.createElement(Copy, { value: m.path }), /* @__PURE__ */ React.createElement("p", null, "llama-server"), /* @__PURE__ */ React.createElement("code", null, d.serverExe || "未找到"), /* @__PURE__ */ React.createElement("p", null, "架构别名"), /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement(
+  }), /* @__PURE__ */ React.createElement(Btn, { onClick: () => lan(true, true) }, "重置密钥"))), /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "文件与服务"), /* @__PURE__ */ React.createElement("p", null, "模型路径"), /* @__PURE__ */ React.createElement("code", null, m.path), /* @__PURE__ */ React.createElement(Copy, { value: m.path }), /* @__PURE__ */ React.createElement("p", null, engineName(p.engine)), /* @__PURE__ */ React.createElement("code", null, (p.engine === "tandem" ? d.tandemExe : d.serverExe) || "未找到"), /* @__PURE__ */ React.createElement("p", null, "架构别名"), /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement(
     "input",
     {
       placeholder: m.architecture,
@@ -660,8 +997,9 @@ function LocalModelsPanel() {
   };
   return /* @__PURE__ */ React.createElement("div", { className: "lm" }, /* @__PURE__ */ React.createElement("style", null, css), /* @__PURE__ */ React.createElement("main", null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("h1", { className: "grow" }, "本地模型"), /* @__PURE__ */ React.createElement(Btn, { icon: "plus", kind: "primary", disabled: !s.data, onClick: () => go("add") }, "添加模型")), /* @__PURE__ */ React.createElement("div", { className: "tabs" }, [
     ["library", "已安装"],
-    ["market", "模型市场"]
-  ].map(([id, name]) => /* @__PURE__ */ React.createElement(Btn, { key: id, "aria-pressed": tab === id, onClick: () => go(id) }, name))), /* @__PURE__ */ React.createElement(Notice, { service: s }), !s.data ? !s.fail && /* @__PURE__ */ React.createElement("p", null, "正在读取模型…") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Memory, { hw: s.data.hardware }), !s.data.serverExeFound && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, "未找到 llama-server，请在插件配置中填写 serverExe 路径。"), tab === "library" ? /* @__PURE__ */ React.createElement(Library, { s, active, choose, add: () => go("add") }) : tab === "market" ? /* @__PURE__ */ React.createElement(Market, { s }) : /* @__PURE__ */ React.createElement(
+    ["market", "模型市场"],
+    ["engines", "引擎"]
+  ].map(([id, name]) => /* @__PURE__ */ React.createElement(Btn, { key: id, "aria-pressed": tab === id, onClick: () => go(id) }, name))), /* @__PURE__ */ React.createElement(Notice, { service: s }), !s.data ? !s.fail && /* @__PURE__ */ React.createElement("p", null, "正在读取模型…") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Memory, { hw: s.data.hardware }), /* @__PURE__ */ React.createElement(CoreSession, { s }), !s.data.serverExeFound && tab !== "engines" && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, "未找到 llama-server，请在插件配置中填写 serverExe 路径。"), tab === "engines" ? /* @__PURE__ */ React.createElement(Connections, { s }) : tab === "library" ? /* @__PURE__ */ React.createElement(Library, { s, active, choose, add: () => go("add") }) : tab === "market" ? /* @__PURE__ */ React.createElement(Market, { s }) : /* @__PURE__ */ React.createElement(
     Importer,
     {
       s,

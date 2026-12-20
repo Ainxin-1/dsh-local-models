@@ -98,7 +98,9 @@ class Reader {
       case T.UINT64:
         return Number(this.buf.readBigUInt64LE(at))
       default:
-        return type % 2 ? this.buf.readIntLE(at, widths[type]) : this.buf.readUIntLE(at, widths[type])
+        return type % 2
+          ? this.buf.readIntLE(at, widths[type])
+          : this.buf.readUIntLE(at, widths[type])
     }
   }
 }
@@ -199,7 +201,8 @@ function parse(r, path, info, started) {
     kvHeadCount = Number.isFinite(kvHeadCount.max) ? kvHeadCount.max : null
   }
 
-  const kvLayerCount = interval && layerCount ? Math.ceil(layerCount / interval) : (layerCount ?? null)
+  const kvLayerCount =
+    interval && layerCount ? Math.ceil(layerCount / interval) : (layerCount ?? null)
 
   // A multi-token-prediction draft head lives in a block of its own and shows
   // up as `blk.<N>.nextn.*` (DeepSeek naming, what PrismML ships) or
@@ -266,11 +269,11 @@ function parse(r, path, info, started) {
  * Estimate KV cache bytes per token.
  *
  * @param {object} info - a `readGguf` result.
- * @param {'f16'|'q8_0'|'q4_0'} kvType
+ * @param {'f16'|'q8_0'|'q4_0'|'pq2_0m'} kvType
  * @returns {number|null} bytes per token, or null when fields are missing.
  */
 export function kvBytesPerToken(info, kvType) {
-  const perElement = { f16: 2, q8_0: 1.0625, q4_0: 0.5625 }[kvType]
+  const perElement = { pq2_0m: 36 / 128, f16: 2, q8_0: 1.0625, q4_0: 0.5625 }[kvType]
   if (!perElement) return null
   const { kvLayerCount, kvHeadCount, keyLength, valueLength } = info
   if (!kvLayerCount || !kvHeadCount || !keyLength) return null

@@ -223,7 +223,7 @@ function resolveServerExe(cfg, storeDir) {
 function isModelFile(name) {
   return MODEL_EXTENSIONS.includes(extname(name).toLowerCase())
 }
-const browse = async (requested, directoriesOnly = false) => {
+const browse = async (requested, directoriesOnly = false, basalt = false) => {
   // No path: the root listing, i.e. drives on Windows.
   if (typeof requested !== 'string' || requested === '') {
     const roots =
@@ -264,7 +264,11 @@ const browse = async (requested, directoriesOnly = false) => {
     const full = join(requested, entry.name)
     if (entry.isDirectory()) {
       dirs.push({ name: entry.name, path: full, kind: 'dir' })
-    } else if (!directoriesOnly && entry.isFile() && isModelFile(entry.name)) {
+    } else if (
+      !directoriesOnly &&
+      entry.isFile() &&
+      (basalt ? /\.basalt$/i.test(entry.name) : isModelFile(entry.name))
+    ) {
       let size = 0
       try {
         size = (await stat(full)).size

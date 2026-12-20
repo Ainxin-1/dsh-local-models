@@ -1,3 +1,4 @@
+import { best, isTandemModel, signature } from './engines.js'
 import { createHash } from 'node:crypto'
 import { dirname, basename, join } from 'node:path'
 import { readdir, stat } from 'node:fs/promises'
@@ -21,7 +22,11 @@ export function recommend(info, hardware, cfg, model, projector) {
   )
   // NVIDIA reports the free pool *after* desktop and driver allocations.
   const reserve = hardware.source === 'nvidia-smi' ? 0 : Math.min(700, Math.round(budget * 0.2))
-  const room = (budget - reserve) * MiB - weights
+  const hybrid = model.engine === 'tandem' && info.isMoE
+  // The expert cache is sized by tandem-server. Keep KV bounded on GPU.
+  const room = hybrid
+    ? Math.min(budget * MiB * 0.28, kv * 16384)
+    : (budget - reserve) * MiB - weights
   const max = Math.max(0, Math.min(native, Math.floor(room / kv)))
   const cap = Math.min(
     native,
@@ -36,10 +41,17 @@ export function recommend(info, hardware, cfg, model, projector) {
       warnings: ['当前可用预算不足以容纳权重和最小上下文，请关闭视觉、释放显存或更换模型。'],
       fitsEntirely: false,
     }
-  const wantDraft = !!((model.speculative ?? cfg.speculativeDecode) && info.hasDraftHead)
+  const wantDraft = !!(
+    (model.speculative ?? (hybrid ? false : cfg.speculativeDecode)) &&
+    info.hasDraftHead
+  )
   const useDraft = wantDraft && cap >= 512
   const limit = useDraft ? cap : max
-  const gpuLayers = cfg.backend === 'cpu' ? 0 : (cfg.gpuLayers ?? info.layerCount + 1)
+  const gpuLayers = hybrid
+    ? null
+    : cfg.backend === 'cpu'
+      ? 0
+      : (cfg.gpuLayers ?? info.layerCount + 1)
   const profile = createHash('sha256')
     .update(
       JSON.stringify([
@@ -52,7 +64,10 @@ export function recommend(info, hardware, cfg, model, projector) {
         projector?.mtimeMs,
         gpuLayers,
         useDraft,
-        cfg.speculativeDrafts,
+        model.drafts || cfg.speculativeDrafts,
+        ...(model.draftWindow || model.batch || model.threads || hybrid
+          ? [model.draftWindow || 0, model.batch || 0, model.threads || cfg.threads, hybrid]
+          : []),
         cfg.device,
         cfg.serverExe,
         cfg.extraArgs,
@@ -86,6 +101,12 @@ export function recommend(info, hardware, cfg, model, projector) {
   if (wantDraft && !speculative) warnings.push('当前上下文超出 MTP 预算，本次不启用投机解码。')
   return {
     kvType,
+    hybrid,
+    engine: hybrid ? 'tandem' : 'llama',
+    drafts: model.drafts || cfg.speculativeDrafts || 1,
+    draftWindow: model.draftWindow || 0,
+    batch: model.batch || 0,
+    threads: model.threads || cfg.threads,
     contextSize: size,
     recommended,
     candidates,
@@ -96,6 +117,7 @@ export function recommend(info, hardware, cfg, model, projector) {
     tiers: tiers.filter((n) => n <= native),
     nativeContext: native,
     maxContext: max,
+    automaticCeiling: ceiling,
     kvBytesPerToken: kv,
     hasDraftHead: info.hasDraftHead,
     speculative,
@@ -104,13 +126,13 @@ export function recommend(info, hardware, cfg, model, projector) {
     weightsBytes: weights,
     budgetMiB: budget,
     reserveMiB: reserve,
-    estimatedVramBytes: weights + size * kv,
-    fitsEntirely: size <= max,
+    estimatedVramBytes: hybrid ? null : weights + size * kv,
+    fitsEntirely: hybrid ? null : size <= max,
     warnings,
   }
 }
 
-export function createPlanner(cfg) {
+export function createPlanner(cfg, engines) {
   const cache = new Map()
   async function header(path) {
     const st = await stat(path)
@@ -263,7 +285,76 @@ export function createPlanner(cfg) {
     const available = companions.projector.find((p) => p.matches)
     const proj = (model.attachProjector ?? cfg.attachProjector) ? available : null
     const hw = budget ?? (await hardware())
-    const plan = recommend(info, hw, cfg, model, proj)
+    const tandemOK = isTandemModel(info, model) && hw.backend === 'cuda'
+    const key = engines ? signature(info, model, hw, cfg, engines, proj, companions.shards) : null
+    const choose = (m) => {
+      const actual = { ...m }
+      if (m.engine === 'tandem' && (!tandemOK || !engines?.exe('tandem')))
+        throw Error('tandem.cpp 需要受支持的 MoE 模型、CUDA 和 tandem-server')
+      if (!m.engine || m.engine === 'auto') actual.engine = 'llama'
+      let p = recommend(info, hw, cfg, actual, proj)
+      if (
+        (!p.contextSize || !engines?.exe()) &&
+        tandemOK &&
+        (!m.engine || m.engine === 'auto') &&
+        engines?.exe('tandem')
+      )
+        p = recommend(info, hw, cfg, { ...m, engine: 'tandem' }, proj)
+      return p
+    }
+    const mode = model.mode || 'manual'
+    const report = model.bench
+    let plan, selected
+    if (mode !== 'manual' && report && key && report.key === key) {
+      const valid = []
+      for (const row of report.rows) {
+        if (
+          !row.ok ||
+          !row.options ||
+          !engines.exe(row.options.engine) ||
+          (row.options.engine === 'tandem' && !tandemOK)
+        )
+          continue
+        if (model.contextSize != null && row.contextSize !== model.contextSize) continue
+        const trial = choose({ ...model, ...row.options, contextSize: null })
+        if (
+          !trial.contextSize ||
+          row.contextSize > trial.automaticCeiling ||
+          (model.contextSize == null && !trial.candidates?.includes(row.contextSize)) ||
+          trial.speculative !== row.options.speculative
+        )
+          continue
+        valid.push(row)
+      }
+      selected = best(valid, mode)
+      if (selected) {
+        plan = choose({ ...model, ...selected.options, contextSize: selected.contextSize })
+        plan.candidates = [selected.contextSize]
+        plan.tuned = selected.label
+        plan.recommended = selected.contextSize
+      }
+    }
+    plan ??= choose(model)
+    if (mode !== 'manual' && !selected)
+      plan.tuningNote =
+        report?.key === key
+          ? '当前容量下没有通过测试的配置，沿用手动参数'
+          : '请先跑分，当前沿用手动参数'
+    plan.manualSpeculative = !!(
+      info.hasDraftHead &&
+      (model.speculative ?? (plan.hybrid ? false : cfg.speculativeDecode))
+    )
+    plan.tandemOK = tandemOK
+    plan.benchKey = key
+    if (plan.hybrid && plan.speculative)
+      throw Error('当前串联引擎由 tandem-server 自行管理草稿，请关闭手动 MTP')
+    if (plan.kvType === 'pq2_0m' || (plan.speculative && plan.draftWindow)) {
+      const caps = await engines?.inspect(plan.engine)
+      if (plan.kvType === 'pq2_0m' && (!caps?.pq || (plan.speculative && !caps.draftKV)))
+        throw Error('当前引擎未声明支持 PQ2_0M 缓存')
+      if (plan.speculative && plan.draftWindow && !caps?.window)
+        throw Error('当前引擎不支持独立草稿窗口')
+    }
     plan.mmprojAvailable = available?.path ?? null
     return { info, companions, plan, hardware: hw }
   }

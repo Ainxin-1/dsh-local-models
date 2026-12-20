@@ -396,3 +396,85 @@ test('malformed directory setting cannot silently fall back to the system disk',
   assert.equal(market.market().downloadDir, dir)
   market.dispose()
 })
+
+test('cached measurements preserve custom windows, become stale on changes and respect a smaller budget', async (t) => {
+  const path = join(temp(t), 'valid.gguf')
+  writeFileSync(path, gguf({}, true))
+  const fake = {
+    exe: (k) => (k === 'tandem' ? null : process.execPath),
+    inspect: async () => ({ mtp: true, window: true, pq: true, draftKV: true }),
+  }
+  const cfg = { backend: 'auto', threads: 8, speculativeDecode: true }
+  const h = {
+    freeMiB: 8192,
+    totalMiB: 8192,
+    vramMiB: 8192,
+    backend: 'cuda',
+    source: 'nvidia-smi',
+    uuid: 'card',
+  }
+  const planner = createPlanner(cfg, fake)
+  const model = {
+    path,
+    id: 'a',
+    mode: 'speed',
+    contextSize: 15360,
+    kvType: 'q4_0',
+    speculative: false,
+  }
+  const base = await planner.inspect(model, h)
+  model.bench = {
+    key: base.plan.benchKey,
+    rows: [
+      {
+        ok: true,
+        pp: 220,
+        tps: 25,
+        firstMs: 50,
+        label: 'faster',
+        contextSize: 15360,
+        options: {
+          engine: 'llama',
+          kvType: 'pq2_0m',
+          speculative: true,
+          draftWindow: 8192,
+          drafts: 2,
+          threads: 8,
+          batch: 512,
+        },
+      },
+    ],
+  }
+  const tuned = (await planner.inspect(model, h)).plan
+  assert.equal(tuned.tuned, 'faster')
+  assert.equal(tuned.contextSize, 15360)
+  assert.equal(tuned.drafts, 2)
+  assert.equal(model.speculative, false)
+  assert.equal((await planner.inspect({ ...model, contextSize: 8192 }, h)).plan.tuned, undefined)
+  assert.equal((await planner.inspect(model, { ...h, freeMiB: 50 })).plan.tuned, undefined)
+  assert.equal((await planner.inspect({ ...model, mode: 'manual' }, h)).plan.kvType, 'q4_0')
+  assert.equal((await planner.inspect(model, { ...h, uuid: 'replacement' })).plan.tuned, undefined)
+})
+test('tandem-server is only considered for a supported CUDA MoE and the trusted host executable', async (t) => {
+  const path = join(temp(t), 'Qwen4-35B-A3B-Q4_K_M.gguf')
+  writeFileSync(path, gguf({ 'qwen35.expert_count': 64 }))
+  const e = { exe: (k) => (k === 'tandem' ? process.execPath : null), inspect: async () => ({}) }
+  const planner = createPlanner({ backend: 'auto' }, e)
+  const h = {
+    freeMiB: 8192,
+    totalMiB: 8192,
+    vramMiB: 8192,
+    backend: 'cuda',
+    source: 'nvidia-smi',
+    name: 'fake',
+  }
+  const { plan } = await planner.inspect({ path }, h)
+  assert.equal(plan.engine, 'tandem')
+  assert.equal(plan.fitsEntirely, null)
+  assert.equal(plan.contextSize, 16384)
+  await assert.rejects(
+    planner.inspect({ path, engine: 'tandem' }, { ...h, backend: 'cpu' }),
+    /tandem/,
+  )
+  await assert.rejects(planner.inspect({ path, kvType: 'pq2_0m' }, h), /PQ2_0M/)
+})

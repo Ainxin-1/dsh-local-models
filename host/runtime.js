@@ -1,12 +1,14 @@
+import { engineArgs, createEngines } from './engines.js'
+import { latestTiming } from './timings.js'
 import { join } from 'node:path'
-import { fstatSync, openSync, closeSync, existsSync, unlinkSync } from 'node:fs'
+import { statSync, fstatSync, openSync, closeSync, existsSync, unlinkSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { atomicWrite } from './store.js'
-import { probePort, processGpuMemory, readCmdline, resolveServerExe } from './system.js'
+import { probePort, processGpuMemory, readCmdline } from './system.js'
 
-const killTree = (pid) => {
+export const killTree = (pid) => {
   if (!Number.isInteger(pid) || pid <= 0) return
   try {
     if (process.platform === 'win32') {
@@ -90,7 +92,7 @@ export function createRuntime(
   let live = null,
     closed = false
   const failures = new Map()
-  const exe = () => resolveServerExe(cfg, storeDir)
+  const { exe } = createEngines(cfg, storeDir)
   const logFile = (id) => join(storeDir, 'server-' + id + '.log')
   const keyFile = (id) => join(storeDir, 'server-' + id + '.keys')
   function cleanKey(id) {
@@ -138,7 +140,7 @@ export function createRuntime(
       '--cache-type-v',
       launch.kvType,
       '--threads',
-      String(cfg.threads),
+      String(launch.threads || cfg.threads),
       '--jinja',
       '--host',
       host,
@@ -164,24 +166,8 @@ export function createRuntime(
       if (typeof extra === 'string' && extra.trim()) argv.push(extra.trim())
     }
 
-    // Speculative decoding, only for files that actually carry a draft head.
-    //
-    // `model.speculative` is the per-model switch the panel writes; the config
-    // value is the default for models that have not been toggled. Both must
-    // agree, and a model without a head never gets the flag — MTP on a plain
-    // model was measured at a fifth of its normal speed.
-    const wantSpeculative = launch.speculative === true && launch.hasDraftHead === true
-    if (wantSpeculative) {
-      argv.push('--spec-type', 'draft-mtp,ngram-mod')
-      // Drafting depth is what decides the context ceiling, so it travels with
-      // the spec flag rather than being a free-floating option.
-      const drafts =
-        Number.isInteger(cfg.speculativeDrafts) && cfg.speculativeDrafts >= 1
-          ? cfg.speculativeDrafts
-          : 1
-      argv.push('--spec-draft-n-max', String(drafts))
-    }
-
+    if (launch.hybrid) argv.splice(argv.indexOf('--n-gpu-layers'), 2)
+    argv.push(...engineArgs(launch, cfg))
     if (launch.mmproj && existsSync(launch.mmproj)) argv.push('--mmproj', launch.mmproj)
     // The effort levels only nudge the model with a sentence of prompt text it
     // is free to ignore; this flag is the one hard switch. It lives on the
@@ -215,7 +201,7 @@ export function createRuntime(
           continue
         }
         if (
-          cmd.includes('llama-server') &&
+          (cmd.includes('llama-server') || cmd.includes('tandem-server')) &&
           cmd.includes(model.path) &&
           cmd.split(/\s+/).includes(model.id) &&
           cmd.includes('--alias ' + model.id)
@@ -240,6 +226,24 @@ export function createRuntime(
       delete model.runtime
     }
   }
+  function fstatLog(path) {
+    try {
+      return statSync(path).size
+    } catch {
+      return null
+    }
+  }
+  async function updateTiming() {
+    const entry = live
+    if (entry?.phase !== 'ready') return
+    const n = fstatLog(logFile(entry.id))
+    if (!n || n === entry.seen) return
+    const raw = await logs({ id: entry.id }, entry.logStart).catch(() => null)
+    if (raw == null) return
+    entry.seen = n
+    const timing = latestTiming(raw)
+    if (timing) entry.timing = timing
+  }
   function snapshot() {
     if (!live) return []
     const { id, port, proc, phase, since, readyAt } = live
@@ -252,6 +256,9 @@ export function createRuntime(
         phase,
         since,
         readyAt,
+        engine: live.launch.engine || 'llama',
+        timing: live.timing,
+        test: live.test,
         endpoint: 'http://127.0.0.1:' + port + '/v1',
       },
     ]
@@ -310,7 +317,7 @@ export function createRuntime(
           recommended: next,
           contextSize: next,
           speculativeContext: plan.speculative ? next : null,
-          estimatedVramBytes: plan.weightsBytes + next * plan.kvBytesPerToken,
+          estimatedVramBytes: plan.hybrid ? null : plan.weightsBytes + next * plan.kvBytesPerToken,
           fitsEntirely: true,
         }
       }
@@ -319,10 +326,10 @@ export function createRuntime(
   async function launchOnce(state, model, budget) {
     const { id, port } = model
     if (closed) throw Error('插件已卸载')
-    const binary = exe()
+    const binary = exe(model.launch.engine)
     if (!binary) throw Error('找不到 llama-server，请检查 serverExe')
     if (await probePort(port)) throw Error('端口 ' + port + ' 被占用')
-    if (closed) throw Error('插件已卸载')
+    if (closed || cfg.cancelSignal?.aborted) throw Error('启动已取消')
     const args = buildArgv(model, model.launch, port)
     const fd = openSync(logFile(id), 'a', 0o600)
     let proc, logStart
@@ -370,7 +377,7 @@ export function createRuntime(
       store.save(state)
       const deadline = Date.now() + Number(cfg.startupTimeoutMs)
       while (Date.now() < deadline) {
-        if (entry.cancel || closed) throw Error('启动已取消')
+        if (entry.cancel || closed || cfg.cancelSignal?.aborted) throw Error('启动已取消')
         if (entry.finished) throw Error(entry.message)
         let response
         try {
@@ -408,6 +415,7 @@ export function createRuntime(
               }
             }
           }
+          entry.logStart = fstatLog(logFile(id)) ?? logStart
           entry.phase = 'ready'
           entry.readyAt = Date.now()
           state.currentId = id
@@ -450,6 +458,7 @@ export function createRuntime(
     exe,
     failures,
     snapshot,
+    updateTiming,
     cancel,
     reclaim,
     stop,

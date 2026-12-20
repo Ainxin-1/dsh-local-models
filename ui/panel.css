@@ -513,3 +513,127 @@
     flex-wrap: wrap;
   }
 }
+
+.lm .perf {
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin: 10px 0 16px;
+  border: 1px solid var(--edge);
+  background: linear-gradient(105deg, var(--pale), transparent);
+  font-size: 13px;
+}
+.lm .perf .flex,
+.lm .engines .flex {
+  flex-wrap: wrap;
+}
+.lm .perf details,
+.lm .expert {
+  margin-top: 12px;
+}
+.lm .perf summary {
+  color: var(--blue);
+  font-size: 13px;
+}
+.lm .perf progress {
+  margin-top: 12px;
+  width: 100%;
+  accent-color: var(--blue);
+}
+.lm .speed-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 10px 0;
+  font-variant-numeric: tabular-nums;
+}
+.lm .speed-grid b {
+  font-size: 16px;
+  letter-spacing: -0.2px;
+}
+.lm .speed-grid div:nth-child(2) b {
+  color: var(--blue);
+}
+.lm .score {
+  padding: 12px 0 4px;
+  margin-top: 10px;
+  border-top: 1px solid var(--edge);
+}
+.lm .engines .score .grow {
+  min-width: 110px;
+}
+.lm .perf-mode {
+  font-size: 13px;
+  display: block;
+}
+.lm .expert {
+  font-size: 13px;
+}
+.lm .engines .fields input {
+  margin: 7px 0 0;
+}
+@container (max-width:900px) {
+  .lm .speed-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width:430px) {
+  .lm .tabs {
+    gap: 14px;
+  }
+  .lm .tabs button {
+    padding-inline: 2px;
+  }
+  .lm .perf {
+    padding: 12px;
+  }
+}
+
+.lm .core-list h3 {
+  margin: 0;
+}
+.lm .core-list small,
+.lm .core-list summary {
+  overflow-wrap: anywhere;
+}
+.lm .core-list .score {
+  padding: 16px 0 6px;
+  margin-top: 14px;
+}
+.lm .core-list .state {
+  font-size: 12px;
+}
+.lm .core-list details {
+  margin-top: 10px;
+  font-size: 13px;
+}
+.lm .core-list summary {
+  color: var(--blue);
+}
+.lm .core-row label {
+  display: block;
+  margin: 12px 0;
+}
+.lm .core-row select {
+  max-width: 100%;
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+}
+.lm .core-row .flex input {
+  width: 12em;
+  min-width: 0;
+}
+.lm .core-files {
+  max-height: 200px;
+  overflow: auto;
+}
+.lm .core-files .plain {
+  display: flex;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.lm .perf .flex .grow {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}

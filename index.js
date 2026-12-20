@@ -3,6 +3,12 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { networkInterfaces } from 'node:os'
+import { coreManager } from './host/cores.js'
+import { coreServer } from './host/core-server.js'
+import { sample } from './host/timings.js'
+import { createBench } from './host/benchmark.js'
+import { createEngines, validateSettings } from './host/engines.js'
+import { sources, connect, discover, checkConnection } from './host/connections.js'
 import { createPlanner } from './host/planner.js'
 import { createRuntime } from './host/runtime.js'
 import { openStore } from './host/store.js'
@@ -83,6 +89,7 @@ function lookup(state, id) {
   return model
 }
 function applySettings(model, values) {
+  validateSettings(model, values)
   for (const key of ['disableThinking', 'attachProjector', 'speculative']) {
     if (key in values) {
       if (typeof values[key] !== 'boolean') throw Error('参数无效 ' + key)
@@ -96,12 +103,20 @@ function applySettings(model, values) {
     else throw Error('上下文至少为 512 tokens')
   }
   if ('kvType' in values) {
-    if (!['q4_0', 'q8_0', 'f16'].includes(values.kvType)) throw Error('未知 KV 精度')
+    if (!['q4_0', 'q8_0', 'f16', 'pq2_0m'].includes(values.kvType)) throw Error('未知 KV 精度')
     model.kvType = values.kvType
   }
   if (typeof values.label === 'string') model.archLabel = values.label.trim().slice(0, 60)
 }
 const changes = new Set([
+  'startCore',
+  'stopCore',
+  'testCore',
+  'benchmark',
+  'attach',
+  'detach',
+  'checkExternal',
+  'quickTest',
   'start',
   'stop',
   'select',
@@ -124,7 +139,10 @@ export function createService(ctx, config = {}) {
   const dir = resolve(process.env.DSH_HOME ?? process.cwd(), cfg.modelsDir)
   mkdirSync(dir, { recursive: true })
   const store = openStore(dir)
-  const planner = createPlanner(cfg)
+  const engines = createEngines(cfg, dir)
+  const planner = createPlanner(cfg, engines)
+  const bench = createBench(planner, engines, cfg)
+  const externalStop = new AbortController()
   const contexts = localContexts(ctx)
   let closed = false,
     tail = Promise.resolve()
@@ -148,11 +166,40 @@ export function createService(ctx, config = {}) {
   })
   const market = createMarket(cfg, dir, dispatch)
   const syncErrors = new Map()
+  const cores = coreManager(cfg, dir)
+  const server = coreServer(dir, (m) => {
+    void queue(async () => {
+      const state = store.load()
+      if (state.coreSession?.token === m.token) await restoreCore(state)
+    }).catch((e) => ctx.logger?.warn?.(e.message))
+  })
+  async function restoreCore(state) {
+    const session = state.coreSession
+    if (!session) return {}
+    const base = state.models.find((m) => m.id === session.id)
+    contexts.sync(providerIdOf(session), session.remoteId || session.token, null)
+    const result = base?.launch ? await sync(state, base) : await sync(state, session, true)
+    if (!result.warning) {
+      delete state.coreSession
+      store.save(state)
+    }
+    return result
+  }
   async function sync(state, model, remove = false) {
     try {
       if (closed) throw Error('插件已卸载')
-      await editProvider(ctx, model, remove, state.models)
-      contexts.sync(providerIdOf(model), model.id, remove ? null : model.launch.contextSize)
+      const all = [...state.models, ...(state.connections ?? [])]
+      if (!remove && model.core) {
+        const ix = all.findIndex((m) => m.id === model.id)
+        if (ix < 0) all.push(model)
+        else all[ix] = model
+      }
+      await editProvider(ctx, model, remove, all)
+      contexts.sync(
+        providerIdOf(model),
+        model.remoteId ?? model.id,
+        remove ? null : model.launch.contextSize,
+      )
       syncErrors.delete(model.id)
       return { registered: !remove }
     } catch (err) {
@@ -162,7 +209,7 @@ export function createService(ctx, config = {}) {
   }
   async function assignPort(state, model) {
     if (model.port && !(await probePort(model.port))) return
-    const taken = new Set(state.models.map((m) => m.port))
+    const taken = new Set([...state.models, ...(state.connections ?? [])].map((m) => m.port))
     model.port = await findFreePort(cfg.portStart, taken)
     if (!model.port) throw Error('没有可用端口')
   }
@@ -181,12 +228,13 @@ export function createService(ctx, config = {}) {
     const { id } = model
     const live = runtime.live
     if (live?.id === id && !restart) return { ok: true, ...runtime.snapshot()[0] }
-    if (!runtime.exe()) throw Error('未找到 llama-server，请检查 serverExe')
+
     if (model.runtime && live?.id !== id) throw Error('上次服务仍有进程记录，请先确认进程状态')
     // Validate before displacing the active model. Its pre-launch sample
     // includes the memory that will be released on stop.
     let budget = live?.budget ?? (await planner.hardware(true))
     await plan(model, budget)
+    if (!runtime.exe(model.launch.engine)) throw Error('未找到对应的推理引擎，请检查运行库配置')
     if (live?.id !== id) await assignPort(state, model)
     if (live) {
       await runtime.stop(state, live.id)
@@ -194,7 +242,24 @@ export function createService(ctx, config = {}) {
       budget = await planner.hardware(true)
       await plan(model, budget)
     }
-    const result = await runtime.launch(state, model, budget)
+    let result
+    try {
+      result = await runtime.launch(state, model, budget)
+    } catch (err) {
+      if (!model.launch.tuned || closed || runtime.live || /取消|端口/.test(err.message)) throw err
+      const label = model.launch.tuned
+      const failed = model.bench?.rows.find((x) => x.label === label)
+      if (failed) {
+        failed.ok = false
+        failed.error = '启动失败，已排除'
+      }
+      const original = { ...model, mode: 'manual' }
+      model.mode = 'manual'
+      budget = await planner.hardware(true)
+      model.launch = await plan(original, budget)
+      result = await runtime.launch(state, model, budget)
+      result.warning = '实测配置启动失败，本次已恢复原参数'
+    }
     planner.invalidate()
     return { ...result, displaced: live && live.id !== id ? 1 : 0, ...(await sync(state, model)) }
   }
@@ -202,6 +267,8 @@ export function createService(ctx, config = {}) {
     return {
       ok: true,
       currentId: state.currentId,
+      connections: state.connections ?? [],
+      sources,
       models: state.models.map(({ apiKey, contextTrials, ...m }) => ({
         ...m,
         missing: !existsSync(m.path),
@@ -211,6 +278,7 @@ export function createService(ctx, config = {}) {
   async function status(state) {
     const phase = runtime.live?.phase
     const hw = await planner.hardware(false, phase === 'loading' ? 1000 : phase ? 2000 : 5000)
+    await runtime.updateTiming()
     const running = runtime.snapshot()
     const serverExe = runtime.exe()
     const lanAddresses = Object.values(networkInterfaces())
@@ -221,7 +289,12 @@ export function createService(ctx, config = {}) {
       ok: true,
       running,
       serverExe,
-      serverExeFound: !!serverExe,
+      supportsPQ: !!(await engines.inspect('llama')).pq,
+      serverExeFound: !!serverExe || !!engines.exe('tandem'),
+      tandemExe: engines.exe('tandem'),
+      coreInfo: cores.snapshot(state.models),
+      coreSession: server.snapshot(),
+      benchmark: bench.snapshot(),
       modelsDir: dir,
       lanAddresses,
       stale: state.models
@@ -248,10 +321,110 @@ export function createService(ctx, config = {}) {
       ].includes(op)
     )
       return market[op](args)
-    if (op === 'browse') return browse(args.path, args.directoriesOnly === true)
+    if (op === 'engines')
+      return {
+        ok: true,
+        llama: await engines.inspect('llama'),
+        tandem: await engines.inspect('tandem'),
+      }
+    if (op === 'discover') return { ok: true, ids: await discover(args.port) }
+    if (op === 'browse')
+      return browse(args.path, args.directoriesOnly === true, args.basalt === true)
+    if (op === 'checkCores') {
+      await cores.check(args.force === true)
+      return { ok: true }
+    }
+    if (op === 'cancelCore') {
+      cores.cancel()
+      return { ok: true }
+    }
+    if (op === 'installCore' || op === 'rollbackCore') {
+      if (server.live || bench.snapshot()) throw Error('请先停止托管内核和跑分')
+      await cores.apply(args.core, args.key, op === 'rollbackCore')
+      return { ok: true }
+    }
     if (op === 'snapshot') await initialized
     const state = store.load()
+    if (
+      server.live &&
+      (['start', 'benchmark'].includes(op) ||
+        (changes.has(op) &&
+          args.id === server.live.model.id &&
+          !['stopCore', 'testCore'].includes(op)))
+    )
+      throw Error('请先在引擎页停止运行中的内核')
     switch (op) {
+      case 'startCore': {
+        if (cores.busy || runtime.live || server.live || state.models.some((x) => x.runtime))
+          throw Error('请先等待安装完成并停止运行中的模型')
+        if (state.coreSession && (await restoreCore(state)).warning) throw Error('请先恢复模型菜单')
+        const entry = cores.active(args.core)
+        try {
+          const model = await server.launch(args.core, entry, state, args, (m) => {
+            state.coreSession = m
+            store.save(state)
+          })
+          const result = await sync(state, model)
+          if (!result.registered || !server.live?.ready) throw Error(result.warning || '服务已退出')
+          return { ok: true }
+        } catch (e) {
+          server.stop()
+          if (state.coreSession && !closed) await restoreCore(state)
+          throw e
+        }
+      }
+      case 'stopCore': {
+        server.stop()
+        return { ok: true, ...(await restoreCore(state)) }
+      }
+      case 'testCore': {
+        if (!server.live?.ready) throw Error('服务尚未就绪')
+        const current = server.live
+        current.measurement = await checkConnection(current.model, current.controller.signal)
+        return { ok: true }
+      }
+      case 'attach': {
+        const m = await connect(state, args)
+        ;(state.connections ??= []).push(m)
+        const result = await sync(state, m)
+        if (!result.registered) throw Error(result.warning)
+        store.save(state)
+        return { ok: true, id: m.id }
+      }
+      case 'detach':
+      case 'checkExternal': {
+        const m = state.connections?.find((x) => x.id === args.id)
+        if (!m) throw Error('外部服务记录不存在')
+        if (op === 'detach') {
+          const result = await sync(state, m, true)
+          if (result.warning) throw Error(result.warning)
+          state.connections = state.connections.filter((x) => x !== m)
+        } else m.measurement = await checkConnection(m, externalStop.signal)
+        store.save(state)
+        return { ok: true }
+      }
+      case 'benchmark': {
+        const m = lookup(state, args.id)
+        if (runtime.live || state.models.some((x) => x.runtime))
+          throw Error('请先停止插件管理的模型再跑分')
+        const report = await bench.run(m)
+        if (closed) throw Error('插件已卸载')
+        m.bench = report
+        let planned = true
+        try {
+          await plan(m, await planner.hardware(true))
+        } catch (err) {
+          planned = false
+          runtime.failures.set(m.id, err.message)
+        }
+        store.save(state)
+        if (planned) await sync(state, m)
+        return {
+          ok: true,
+          report,
+          warning: report.picks.smart ? '' : '本轮没有稳定通过的配置，请查看各项结果',
+        }
+      }
       case 'list':
         return list(state)
       case 'status':
@@ -365,6 +538,24 @@ export function createService(ctx, config = {}) {
     const { id } = model
     const active = runtime.live?.id === id
     switch (op) {
+      case 'quickTest': {
+        const child = runtime.live
+        if (!active || child.phase !== 'ready') throw Error('请先启动当前模型')
+        const r = await sample(
+          {
+            signal: child.probe.signal,
+            alias: id,
+            port: child.port,
+            key: model.lanAccess ? model.apiKey : null,
+            contextSize: model.launch.contextSize,
+            small: model.launch.contextSize < 1536,
+          },
+          () => {},
+        )
+        if (runtime.live !== child) throw Error('模型已退出')
+        child.test = r
+        return { ok: true }
+      }
       case 'logs':
         return { ok: true, text: await runtime.logs(model) }
       case 'select':
@@ -404,7 +595,7 @@ export function createService(ctx, config = {}) {
       case 'setContext':
         // A panel may have observed a stopped model just before another client started it.
         if (active && args.onlyIfStopped) throw Error('模型已在运行。请重新选择上下文并确认重启。')
-        args = { contextSize: args.contextSize }
+        args = { contextSize: args.contextSize, mode: 'manual' }
         break
       case 'setSpeculative':
         args = { speculative: args.enable }
@@ -427,8 +618,34 @@ export function createService(ctx, config = {}) {
       }
       if (args.regenerateKey || (args.enable && !model.apiKey))
         model.apiKey = generated = 'sk-' + randomBytes(24).toString('base64url')
-    } else applySettings(model, args)
+    } else {
+      applySettings(model, args)
+      if (
+        !args.mode &&
+        [
+          'kvType',
+          'speculative',
+          'disableThinking',
+          'attachProjector',
+          'engine',
+          'threads',
+          'batch',
+          'drafts',
+          'draftWindow',
+        ].some((k) => k in args)
+      )
+        model.mode = 'manual'
+    }
+    if (
+      op === 'configure' &&
+      args.mode &&
+      args.mode !== 'manual' &&
+      !model.bench?.picks?.[args.mode]
+    )
+      throw Error('该模式暂无可用实测结果，请先跑分')
     const launch = await plan(model, runtime.live?.budget)
+    if (args.mode && args.mode !== 'manual' && !launch.tuned)
+      throw Error(launch.tuningNote || '配置不可用，请重新跑分')
     if (args.attachProjector && !launch.mmproj) throw Error('未找到匹配的视觉投影器')
     if (args.speculative && !launch.speculative)
       throw Error('该模型不支持 MTP 或上下文过长，请降低上下文再试')
@@ -476,6 +693,11 @@ export function createService(ctx, config = {}) {
   async function dispatch(req) {
     try {
       if (closed) throw Error('插件已卸载')
+      if (req.op === 'stopCore' && server.live) server.stop()
+      if (req.op === 'cancelBenchmark')
+        return bench.cancel(req.id) ? { ok: true } : { ok: false, error: '没有对应的跑分任务' }
+      if (bench.snapshot() && changes.has(req.op) && req.op !== 'add')
+        throw Error('本机正在跑分，请等待完成或取消')
       if (req.op === 'stop') runtime.cancel(req.id)
       return await (changes.has(req.op) ? queue(() => run(req)) : run(req))
     } catch (err) {
@@ -486,6 +708,11 @@ export function createService(ctx, config = {}) {
     const state = store.load()
     const before = JSON.stringify(state)
     await runtime.reclaim(state)
+    if (state.coreSession) {
+      await server.reclaim(state.coreSession)
+      await restoreCore(state)
+    }
+    for (const m of state.connections ?? []) if (!closed) await sync(state, m)
     for (const model of state.models) {
       if (closed) return
       try {
@@ -513,6 +740,10 @@ export function createService(ctx, config = {}) {
       closed = true
       contexts.dispose()
       market.dispose()
+      cores.dispose()
+      server.stop()
+      bench.dispose()
+      externalStop.abort()
       runtime.dispose()
     },
   }
