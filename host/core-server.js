@@ -1,3 +1,5 @@
+import { copyInfo } from './ninfer.js'
+import { measure } from './timings.js'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { basename, isAbsolute, join } from 'node:path'
@@ -14,6 +16,38 @@ import { killTree } from './runtime.js'
 export function serverSpec(core, paths, libs, folder, m, file, token) {
   const server = ['-s', '-m', 'serve.server', '--host', '127.0.0.1', '--port', String(m.port)]
   const ctx = String(m.launch.contextSize)
+  if (core === 'ninfer')
+    return {
+      args: [
+        file,
+        '--model-id',
+        m.id,
+        '--host',
+        '127.0.0.1',
+        '--port',
+        String(m.port),
+        '--no-webui',
+        ...(m.launch.disableThinking ? ['--no-thinking'] : []),
+        '--device-profile',
+        'off',
+        '--max-context',
+        ctx,
+        '--kv-capacity',
+        ctx,
+        '--kv-dtype',
+        Number(ctx) >= 32768 ? 'rk2v4-e8' : 'rk4v4-e8',
+        '--gdn-state-fp16',
+        '--max-concurrency',
+        '1',
+        '--prefill-chunk',
+        '128',
+        '--no-prefix-reuse',
+        '--spec',
+        ...(m.launch.hasDraftHead && Number(ctx) <= 32768
+          ? ['mtp', '--draft-tokens', '2']
+          : ['none']),
+      ],
+    }
   if (core === 'basalt')
     return {
       args: [
@@ -50,6 +84,17 @@ export function serverSpec(core, paths, libs, folder, m, file, token) {
   return { config, profile, args: [...server, '--engine', 'strata', '--config', profile] }
 }
 async function warmup(m, signal) {
+  if (['ninfer', 'llama'].includes(m.core)) {
+    const result = await measure({
+      port: m.port,
+      alias: m.remoteId,
+      signal,
+      prompt: 'What is 17 plus 26? Answer with the words "The result is" and then the number.',
+      limit: 32,
+    })
+    if (!/\b43\b/.test(result.text)) throw Error('基础算术对话校验未通过')
+    return
+  }
   const r = await fetch('http://127.0.0.1:' + m.port + '/v1/chat/completions', {
     method: 'POST',
     signal,
@@ -78,46 +123,59 @@ export function coreServer(storeDir, onExit, spawnServer = spawn) {
     if (old.child?.pid && old.child.exitCode === null && old.child.signalCode === null)
       killTree(old.child.pid)
   }
-  async function launch(core, entry, state, params, save) {
-    if (live) throw Error('请先停止正在运行的内核')
+  async function launch(core, entry, state, params, save, abort) {
+    if (live) throw Error('请先停止正在运行的引擎')
     const { contextSize } = params
     if (![2048, 4096, 8192, 16384, 32768, 65536, 131072].includes(contextSize))
       throw Error('请选择上下文档位')
     const model = state.models.find((x) => x.id === params.modelId)
+    const llama = core === 'llama'
     const basalt = core === 'basalt'
-    const file = basalt ? params.path : model?.path
+    const file = basalt && !model ? params.path : model?.path
     if (
       typeof file !== 'string' ||
       !isAbsolute(file) ||
       /^[\\/]{2}/.test(file) ||
-      (basalt ? !/\.basalt$/i.test(file) : !fitsCore(core, model))
+      (basalt ? !/\.basalt$/i.test(file) : !fitsCore(llama ? 'ninfer' : core, model))
     )
-      throw Error('该内核不适用于所选模型')
+      throw Error('该引擎不适用于所选模型')
     if (!(await stat(file)).isFile()) throw Error('找不到模型文件')
     if (!basalt && model.contextTrain && model.contextTrain < contextSize)
       throw Error('超出模型声明的上下文窗口')
+    const copy = core === 'ninfer' ? copyInfo(entry, model) : null
+    if (copy && !copy.ready) throw Error('请先转换 NInfer 文本副本')
     const port = await findFreePort(
       8620,
       new Set([...state.models, ...(state.connections || [])].map((x) => x.port)),
     )
     if (!port) throw Error('没有可用端口')
-    const id = basalt ? 'm_' + randomUUID() : model.id
+    const id = basalt && !model ? 'm_' + randomUUID() : model.id
     const token = 'dsh-' + randomUUID()
     const m = {
       id,
       core,
       token,
       name: basename(file).replace(/\.basalt$/i, ''),
-      source: catalog[core].name,
+      source: llama ? 'llama.cpp' : catalog[core].name,
       port,
-      launch: { contextSize },
+      launch: {
+        contextSize,
+        hasDraftHead: copy?.mtp,
+        disableThinking: model?.disableThinking === true,
+      },
     }
     const folder = join(storeDir, 'sessions', id)
-    const p = layout(entry.dir, core)
+    const p = llama ? { home: entry.dir, exe: entry.exe } : layout(entry.dir, core)
     const env = envFor(entry.dir, entry.libs)
-    const spec = serverSpec(core, p, entry.libs, folder, m, file, token)
+    const spec = llama
+      ? { args: entry.argv(model, port) }
+      : serverSpec(core, p, entry.libs, folder, m, copy?.file || file, token)
     const controller = new AbortController()
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(300000)])
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(300000),
+      ...(abort ? [abort] : []),
+    ])
     const log = join(folder, 'service.log')
     const current = (live = { controller, model: m, stage: '准备模型' })
     const check = () => {
@@ -140,7 +198,7 @@ export function coreServer(storeDir, onExit, spawnServer = spawn) {
       try {
         check()
         current.stage = '加载模型'
-        const child = (current.child = spawnServer(p.python, spec.args, {
+        const child = (current.child = spawnServer(llama || copy ? p.exe : p.python, spec.args, {
           cwd: p.home,
           env,
           windowsHide: true,
@@ -200,6 +258,8 @@ export function coreServer(storeDir, onExit, spawnServer = spawn) {
           await f.close()
         }
       } catch {}
+      if (copy && /reservation requires|out of memory|cudaMalloc/i.test(tail))
+        throw Error('NInfer 显存不足，请选择更小的窗口或使用原模型')
       throw Error(
         (timedOut
           ? '加载超时'
@@ -212,6 +272,22 @@ export function coreServer(storeDir, onExit, spawnServer = spawn) {
   async function reclaim(m) {
     if (!Number.isSafeInteger(m?.pid) || m.pid <= 0 || !/^dsh-[\da-f-]{36}$/.test(m.token)) return
     const cmd = await readCmdline(m.pid)
+    if (
+      cmd &&
+      ['llama', 'ninfer'].includes(m.core) &&
+      /^m_[a-f0-9-]+$/i.test(m.id) &&
+      Number.isInteger(m.port)
+    ) {
+      const binary = m.core === 'llama' ? 'llama-server.exe' : 'ninfer-serve.exe'
+      const flag = m.core === 'llama' ? '--alias' : '--model-id'
+      if (
+        cmd.toLowerCase().includes(binary) &&
+        (' ' + cmd + ' ').includes(' --port ' + m.port + ' ') &&
+        (' ' + cmd + ' ').includes(' ' + flag + ' ' + m.id + ' ')
+      )
+        killTree(m.pid)
+      return
+    }
     if (cmd && cmd.includes('serve.server') && cmd.includes(m.token)) killTree(m.pid)
   }
   return {
@@ -234,6 +310,7 @@ export function coreServer(storeDir, onExit, spawnServer = spawn) {
         stage: live.stage,
         ready: !!live.ready,
         measurement: live.measurement,
+        comparison: live.comparison,
       }
     },
   }

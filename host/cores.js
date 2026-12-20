@@ -7,9 +7,14 @@ import { runQuiet } from './system.js'
 import { catalog, ids, release } from './core-releases.js'
 import { install, layout, cudaDir } from './core-install.js'
 
+import { nativeId, nativePath, backend } from './native.js'
+import { createEngines } from './engines.js'
+import { pinned } from './native-assets.js'
+import { compatible, convert, copyInfo } from './ninfer.js'
+import { bundledRelease, tokenizer } from './ninfer-assets.js'
 async function detect() {
   if (process.platform !== 'win32' || process.arch !== 'x64')
-    return { error: '目前支持 Windows x64' }
+    return { error: '目前支持 Windows x64', unsupportedOS: true }
   const first = (
     await runQuiet('nvidia-smi', [
       '--query-gpu=driver_version,compute_cap',
@@ -24,6 +29,14 @@ async function detect() {
     : { error: '未检测到 NVIDIA 显卡或驱动' }
 }
 export function unsupported(id, gpu) {
+  if (nativeId(id)) {
+    try {
+      backend(id, gpu)
+      return
+    } catch (e) {
+      return e.message
+    }
+  }
   if (gpu.error) return gpu.error
   if (id === 'basalt' && gpu.sm !== 89) return '仅支持 Ada 显卡（SM 8.9）'
   if (id === 'strata' && (gpu.sm < 60 || gpu.driver < 576.02))
@@ -32,6 +45,9 @@ export function unsupported(id, gpu) {
     return '需要 SM 7.5 及以上显卡和 NVIDIA 580.65 以上驱动'
 }
 export function fitsCore(id, m) {
+  if (id === 'basalt')
+    return !!(m && !m.missing && m.format === 'basalt' && /\.basalt$/i.test(m.path))
+  if (id === 'ninfer') return compatible(m)
   if (m.missing || !m.path || m.architecture == null || /bonsai|PTQ1_/i.test(m.name)) return false
   if (id === 'strata' || id === 'poly') {
     if (m.architecture === 'qwen35moe' && /qwen[._ -]?3[._-]?6.*35b|ornith.*35b/i.test(m.name))
@@ -56,6 +72,7 @@ export function coreManager(
   storeDir,
   { detectGPU = detect, lookup = release, setup = install } = {},
 ) {
+  const engines = createEngines(cfg, storeDir)
   const statePath = join(storeDir, 'engine-versions.json')
   const local = () => {
     try {
@@ -64,7 +81,7 @@ export function coreManager(
       return state
     } catch (e) {
       if (e.code === 'ENOENT') return {}
-      throw Error('无法读取内核版本记录，已阻止覆盖')
+      throw Error('无法读取引擎版本记录，已阻止覆盖')
     }
   }
   const root = () => {
@@ -84,15 +101,33 @@ export function coreManager(
     if (!force && Date.now() - at < 900000) return
     checking = (async () => {
       gpu = await detectGPU()
+      const installed = local()
       await Promise.all(
         ids.map(async (id) => {
           delete known[id]
           delete errors[id]
           try {
-            known[id] = await lookup(id, gpu, controller.signal)
+            known[id] = await lookup(id, gpu, controller.signal, undefined, installed[id]?.current)
           } catch (e) {
+            if (
+              (id === 'ninfer' || nativeId(id)) &&
+              !installed[id]?.current &&
+              !controller.signal.aborted &&
+              lookup === release
+            ) {
+              try {
+                known[id] = await release(
+                  id,
+                  gpu,
+                  controller.signal,
+                  async () => pinned[id] || bundledRelease,
+                )
+                errors[id] = '在线检查失败，提供已校验版本'
+                return
+              } catch {}
+            }
             errors[id] =
-              e.message === 'fetch failed' ? '无法连接 GitHub，请检查网络后重试' : e.message
+              e.message === 'fetch failed' ? '镜像和官方源均连接失败，请稍后重试' : e.message
           }
         }),
       )
@@ -104,15 +139,20 @@ export function coreManager(
   }
   function usable(id, entry) {
     if (typeof entry?.dir !== 'string' || !isAbsolute(entry.dir) || !ids.includes(id)) return false
+    if (nativeId(id)) return !!nativePath(id, entry)
     const p = layout(entry.dir, id)
-    return [p.exe, p.python, p.server, ...(id === 'basalt' ? [] : [p.tool])].every((x) =>
-      existsSync(x),
-    )
+    return [
+      p.exe,
+      p.python,
+      p.server,
+      ...(id === 'basalt' ? [] : [p.tool]),
+      ...(id === 'ninfer' ? tokenizer.map((a) => join(entry.dir, 'qwen', a.name)) : []),
+    ].every((x) => existsSync(x))
   }
   function active(id) {
-    if (!ids.includes(id)) throw Error('未知内核')
+    if (!ids.includes(id)) throw Error('未知引擎')
     const v = local()[id]?.current
-    if (!usable(id, v)) throw Error('内核未安装或文件不完整，请先安装或修复')
+    if (!usable(id, v)) throw Error('引擎未安装或文件不完整，请先安装或修复')
     return v
   }
   function snapshot(models = []) {
@@ -126,14 +166,24 @@ export function coreManager(
       at,
       checking: !!checking,
       root: root(),
-      task: task && { id: task.id, stage: task.stage, total: task.total, done: task.done },
+      task: task && {
+        id: task.id,
+        modelId: task.modelId,
+        stage: task.stage,
+        total: task.total,
+        done: task.done,
+      },
       items: ids.map((id) => {
-        const { current, previous } = state[id] || {}
+        const { current, previous, external } = state[id] || {}
+        const original = nativeId(id) ? engines.external(id) : null
         const r = known[id],
           ok = usable(id, current)
         return {
           id,
           ...catalog[id],
+          native: nativeId(id),
+          original,
+          usingOriginal: !!original && (!ok || !!external),
           current: current?.version,
           dir: current?.dir,
           ready: ok,
@@ -141,7 +191,19 @@ export function coreManager(
           latest: r?.version,
           key: r?.key,
           size: r?.size,
-          extra: id !== 'strata' && !cudaDir(cfg),
+          copies:
+            id === 'ninfer' && ok
+              ? Object.fromEntries(
+                  models.filter(compatible).map((m) => {
+                    try {
+                      return [m.id, copyInfo(current, m)]
+                    } catch {
+                      return [m.id, null]
+                    }
+                  }),
+                )
+              : undefined,
+          extra: !nativeId(id) && id !== 'ninfer' && id !== 'strata' && !cudaDir(cfg),
           update: !!(r && current && r.key !== current.key),
           error: errors[id],
           blocked: gpu && unsupported(id, gpu),
@@ -150,9 +212,17 @@ export function coreManager(
       }),
     }
   }
+  function switchNative(id, external) {
+    if (!nativeId(id) || typeof external !== 'boolean' || task) throw Error('无法切换引擎版本')
+    const state = local()
+    if (!state[id]?.current || !(external ? engines.external(id) : usable(id, state[id].current)))
+      throw Error('目标版本不可用')
+    state[id].external = external
+    atomicWrite(statePath, JSON.stringify(state, null, 2))
+  }
   async function apply(id, key, back = false) {
-    if (!ids.includes(id)) throw Error('未知内核')
-    if (task || checking) throw Error('内核管理器忙，请稍候')
+    if (!ids.includes(id)) throw Error('未知引擎')
+    if (task || checking) throw Error('引擎管理器忙，请稍候')
     const state = local()
     const { current, previous } = state[id] || {}
     if (back) {
@@ -189,13 +259,13 @@ export function coreManager(
     try {
       await mkdir(base, { recursive: true })
       const space = await statfs(base)
-      if (space.bavail * space.bsize < r.size + 2 * 1024 ** 3)
-        throw Error('安装目录可用空间不足，请额外预留 2 GiB')
+      if (space.bavail * space.bsize < r.size + (id === 'ninfer' ? 7 : 2) * 1024 ** 3)
+        throw Error('安装目录可用空间不足，请为解压和依赖预留额外空间')
       dir = await mkdtemp(join(base, id + '-'))
       const info = await setup(id, r, dir, cfg, job)
       job.signal.throwIfAborted()
       const next = { ...info, dir, key, version: r.version }
-      if (!usable(id, next)) throw Error('内核安装不完整')
+      if (!usable(id, next)) throw Error('引擎安装不完整')
       if (JSON.stringify(state) !== JSON.stringify(local()))
         throw Error('安装期间版本记录已变化，请重试')
       state[id] = { current: next, previous: usable(id, current) ? current : previous }
@@ -209,7 +279,31 @@ export function coreManager(
       task = null
     }
   }
+  async function withTask(action) {
+    if (task) throw Error('引擎管理器忙，请稍候')
+    const ac = new AbortController()
+    const job = (task = {
+      id: 'ninfer',
+      ac,
+      signal: AbortSignal.any([controller.signal, ac.signal]),
+      step(stage, total) {
+        Object.assign(this, { stage, total, done: 0 })
+      },
+    })
+    try {
+      return await action(job)
+    } finally {
+      task = null
+    }
+  }
   return {
+    switchNative,
+    withTask,
+    prepare: (model) =>
+      withTask((job) => {
+        job.modelId = model.id
+        return convert(active('ninfer'), model, job)
+      }),
     check,
     active,
     apply,

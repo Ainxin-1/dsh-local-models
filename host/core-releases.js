@@ -1,7 +1,21 @@
 import { createHash } from 'node:crypto'
-import { open } from 'node:fs/promises'
+import { open, unlink } from 'node:fs/promises'
+import { receive, withSources } from './core-sources.js'
+export { receive }
 
+import { nativeId, nativeFiles } from './native.js'
+import { chooseArchive, converter, tokenizer } from './ninfer-assets.js'
 export const catalog = {
+  llama: {
+    name: 'llama.cpp',
+    repo: 'PrismML-Eng/llama.cpp',
+    models: '推荐入门 · 通用 GGUF 和 Bonsai 系列，使用 PrismML 版',
+  },
+  tandem: {
+    name: 'tandem.cpp',
+    repo: 'ewhacc/tandem.cpp',
+    models: '适合部分大于显存的 MoE 模型，如 Qwen4 35B。Bonsai 请用 llama.cpp 或 NInfer。',
+  },
   strata: {
     name: 'Strata',
     repo: 'Niko1221/Strata',
@@ -17,6 +31,11 @@ export const catalog = {
     repo: 'KurrynDev13/Basalt-Ada',
     models: 'Ada 显卡专用 · 原生 .basalt 模型包',
   },
+  ninfer: {
+    name: 'NInfer',
+    repo: 'iamwavecut/ninfer-all',
+    models: 'Bonsai 2 / 2.5 · 27B PTQ1_0 · 纯文本，首次启动自动转换，暂不支持 9B',
+  },
 }
 export const uv = {
   name: 'uv.zip',
@@ -25,57 +44,18 @@ export const uv = {
   sha: '4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f',
 }
 export const ids = Object.keys(catalog)
-const allowed = new Set([
-  'api.github.com',
-  'github.com',
-  'release-assets.githubusercontent.com',
-  'objects.githubusercontent.com',
-  'codeload.github.com',
-])
-export async function receive(url, signal, max, consume) {
-  for (let i = 0; i < 5; i++) {
-    const u = new URL(url)
-    if (u.protocol !== 'https:' || u.port || u.username || u.password || !allowed.has(u.hostname))
-      throw Error('非官方发布地址')
-    const r = await fetch(u, {
-      signal,
-      redirect: 'manual',
-      headers: { 'User-Agent': 'dsh-local-models-core-updater' },
-    })
-    if (r.status >= 300 && r.status < 400) {
-      await r.body?.cancel()
-      url = new URL(r.headers.get('location'), u).href
-      continue
-    }
-    if (!r.ok || Number(r.headers.get('content-length')) > max) {
-      await r.body?.cancel()
-      throw Error(
-        r.status === 403 || r.status === 429
-          ? 'GitHub 限流，请稍后重试'
-          : '下载失败或文件过大 · HTTP ' + r.status,
-      )
-    }
-    let n = 0
-    for await (const b of r.body) {
-      n += b.length
-      if (n > max) throw Error('超过下载大小限制')
-      await consume(b)
-    }
-    return n
-  }
-  throw Error('发布地址重定向过多')
-}
-async function json(url, signal, asset) {
+async function json(url, signal, asset, mirror) {
   const data = []
   const n = await receive(
     url,
-    AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+    AbortSignal.any([signal, AbortSignal.timeout(mirror ? 15500 : 30000)]),
     asset?.size || 12 * 1024 * 1024,
     (b) => data.push(b),
+    mirror,
   )
   const buf = Buffer.concat(data)
   if (asset && (n !== asset.size || createHash('sha256').update(buf).digest('hex') !== asset.sha))
-    throw Error('内核清单校验失败')
+    throw Error('引擎清单校验失败')
   return JSON.parse(buf.toString())
 }
 export function asset(repo, r, re) {
@@ -88,9 +68,9 @@ export function asset(repo, r, re) {
     a.size < 1 ||
     a.size > 1600 * 1024 ** 2
   )
-    throw Error('官方未提供可校验的 Windows x64 内核包')
+    throw Error('官方未提供可校验的 Windows x64 引擎包')
   const url = 'https://github.com/' + repo + '/releases/download/' + r.tag_name + '/' + a.name
-  if (a.browser_download_url !== url) throw Error('内核包来源不匹配')
+  if (a.browser_download_url !== url) throw Error('引擎包来源不匹配')
   return { name: a.name, url, size: a.size, sha: a.digest.slice(7) }
 }
 export function strataEngine(feed, gpu) {
@@ -109,7 +89,7 @@ export function strataEngine(feed, gpu) {
     e.size > 1600 * 1024 ** 2 ||
     !e.url.endsWith('-' + variant + '.tar.gz')
   )
-    throw Error('Strata 官方清单缺少匹配的 CUDA 内核')
+    throw Error('Strata 官方清单缺少匹配的 CUDA 引擎')
   if (gpu.driver < Number(e.min_driver?.nvidia))
     throw Error('需 NVIDIA 驱动 ' + e.min_driver.nvidia + ' 或更高版本')
   return {
@@ -121,17 +101,27 @@ export function strataEngine(feed, gpu) {
     variant,
   }
 }
-export async function release(id, gpu, signal, read = json) {
-  if (!ids.includes(id)) throw Error('未知内核')
+async function selectRelease(id, gpu, signal, read) {
   const { repo } = catalog[id]
   const api = 'https://api.github.com/repos/' + repo
   const r = await read(api + '/releases/latest', signal)
   const tag = r.tag_name
-  if (!/^v[\d][\w.-]{1,60}$/.test(tag) || r.draft || r.prerelease) throw Error('发布版本无效')
+  if (
+    typeof tag !== 'string' ||
+    (!nativeId(id) && id !== 'ninfer' && !/^v[\d][\w.-]{1,60}$/.test(tag)) ||
+    r.draft ||
+    r.prerelease
+  )
+    throw Error('发布版本无效')
   let files,
     version = tag,
     tree
-  if (id === 'strata') {
+  if (nativeId(id)) {
+    const bundle = nativeFiles(id, repo, r, gpu, asset)
+    files = bundle.files
+    version = bundle.version
+  } else if (id === 'ninfer') files = [chooseArchive(r, gpu, asset), converter, ...tokenizer]
+  else if (id === 'strata') {
     const manifest = asset(repo, r, /^strata-feed\.json$/)
     const feed = await read(manifest.url, signal, manifest)
     const engine = strataEngine(feed, gpu)
@@ -166,23 +156,85 @@ export async function release(id, gpu, signal, read = json) {
     .digest('hex')
   return { tag, version, key, files, tree, size: files.reduce((n, f) => n + (f.size || 0), 0) }
 }
+// The release key covers the tag, canonical URLs, file sizes, hashes and the
+// selected PolyStrata Git blobs. A mirror alone must never choose executable bytes.
+const verified = new Set([
+  // PrismML b12368 CUDA 13, CUDA 12 and CPU
+  '90505bd9c69f8e78162693455f8a132ab3105e746e3ebb7698d84ad929421ae1',
+  '57f72c1eeb034c848397ea1020771b8f7188a41bc3efbfc9f138f5cef0b230ac',
+  'fb4d6a715e78ab2c01d93e035d922eaacf74e47f8c60b43598e27a9dd1fdee64',
+  // tandem.cpp v0.7.3
+  'bcc3af3c559cc5d64c0f8329d3141ffe2b70baffa88fc84224544c86d761d34d',
+  'abc6e68435739ddca0e75b3fef6309602eac5338647a0b77cc53c84dcf562373',
+  // Strata v0.2.35
+  '30c45d349defef4183267f5182adc50c743f0b8ade67ad6df7c9718a7a08785a',
+  'ad2c653ddf27d0b81791d8c1add667bf7807adda2091138c354489617c61a263',
+  // PolyStrata v0.2.20-poly.16, Basalt v0.9.0-ada.2, NInfer 2026-12-20.1
+  '4f812e5b7a4d81cacbc98ac0f5aea8a7f7a4bc5a4ad57b5c7c3adcaba345ce18',
+  '2cb982bcbd1b65022ff99b0ef5ef5c0ff6304b5ea3519f282942b89422e6d3e1',
+  '31c3ba83d23738f0e3d6284dfc63719e188cf4461d7aa1c2fd110ffe24034abe',
+])
+
+export async function release(id, gpu, signal, read, installed) {
+  if (!ids.includes(id)) throw Error('未知引擎')
+  if (read) return selectRelease(id, gpu, signal, read)
+  const api = 'https://api.github.com/repos/' + catalog[id].repo + '/releases/latest'
+  return withSources(api, signal, async (mirror) => {
+    const candidate = await selectRelease(id, gpu, signal, (url, s, asset) =>
+      json(url, s, asset, mirror),
+    )
+    // A stale mirror must not turn a downgrade into an update.
+    const current = installed?.version?.split(' ')[0]
+    if (current && candidate.tag.localeCompare(current, 'en', { numeric: true }) < 0)
+      throw Error('在线版本早于本机版本')
+    if (mirror && !verified.has(candidate.key)) throw Error('需从官方核实新版本')
+    if (!mirror) verified.add(candidate.key)
+    return candidate
+  })
+}
+
 export async function download(a, path, signal, progress, read = receive) {
-  const hash = createHash('sha256')
-  const timeout = AbortSignal.timeout(45 * 60000)
-  const active = AbortSignal.any([signal, timeout])
-  const file = await open(path, 'wx')
-  let size = 0
-  try {
-    await read(a.url, active, a.size || 256 * 1024 ** 2, async (b) => {
+  const active = AbortSignal.any([signal, AbortSignal.timeout(45 * 60000)])
+  active.throwIfAborted()
+  const attempt = async (mirror) => {
+    const hash = createHash('sha256')
+    const file = await open(path, 'wx')
+    let size = 0,
+      complete = false
+    try {
+      try {
+        await read(
+          a.url,
+          active,
+          a.size || 256 * 1024 ** 2,
+          async (b) => {
+            active.throwIfAborted()
+            hash.update(b)
+            size += b.length
+            await file.writeFile(b)
+            progress(size)
+          },
+          mirror,
+        )
+      } finally {
+        await file.close()
+      }
       active.throwIfAborted()
-      hash.update(b)
-      size += b.length
-      await file.writeFile(b)
-      progress(size)
-    })
-  } finally {
-    await file.close()
+      if (!size || (!a.source && (size !== a.size || hash.digest('hex') !== a.sha)))
+        throw Error(a.name + ' 大小或 SHA-256 不匹配')
+      if (a.source) {
+        if (!a.verify) throw Error('缺少源文件校验')
+        await a.verify(path, active)
+      }
+      active.throwIfAborted()
+      complete = true
+    } finally {
+      if (!complete) {
+        await unlink(path)
+        progress(0)
+      }
+    }
   }
-  if (!size || (!a.source && (size !== a.size || hash.digest('hex') !== a.sha)))
-    throw Error(a.name + ' 大小或 SHA-256 不匹配')
+  if (read !== receive) return attempt(null)
+  return withSources(a.url, active, attempt)
 }

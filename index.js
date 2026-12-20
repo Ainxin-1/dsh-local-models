@@ -1,8 +1,10 @@
 import { resolve, basename } from 'node:path'
 import { existsSync, mkdirSync } from 'node:fs'
-import { realpath } from 'node:fs/promises'
+import { modelEngines, chooseEngine, coreWindow, windows } from './host/model-engines.js'
+import { realpath, stat } from 'node:fs/promises'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { networkInterfaces } from 'node:os'
+import { race } from './host/core-race.js'
 import { coreManager } from './host/cores.js'
 import { coreServer } from './host/core-server.js'
 import { sample } from './host/timings.js'
@@ -109,6 +111,13 @@ function applySettings(model, values) {
   if (typeof values.label === 'string') model.archLabel = values.label.trim().slice(0, 60)
 }
 const changes = new Set([
+  'setEngine',
+  'setCoreWindow',
+  'installCore',
+  'rollbackCore',
+  'switchNative',
+  'compareCore',
+  'convertCore',
   'startCore',
   'stopCore',
   'testCore',
@@ -215,6 +224,7 @@ export function createService(ctx, config = {}) {
   }
   async function plan(model, budget) {
     const { info, plan } = await planner.inspect(model, budget)
+    if (plan.tandemOK) model.tandemOK = true
     if (!plan.contextSize) throw Error(plan.warnings.join(' '))
     Object.assign(model, {
       architecture: info.architecture,
@@ -234,7 +244,8 @@ export function createService(ctx, config = {}) {
     // includes the memory that will be released on stop.
     let budget = live?.budget ?? (await planner.hardware(true))
     await plan(model, budget)
-    if (!runtime.exe(model.launch.engine)) throw Error('未找到对应的推理引擎，请检查运行库配置')
+    if (!runtime.exe(model.launch.engine))
+      throw Error('未找到对应的推理引擎，请前往「引擎」下载安装')
     if (live?.id !== id) await assignPort(state, model)
     if (live) {
       await runtime.stop(state, live.id)
@@ -269,7 +280,7 @@ export function createService(ctx, config = {}) {
       currentId: state.currentId,
       connections: state.connections ?? [],
       sources,
-      models: state.models.map(({ apiKey, contextTrials, ...m }) => ({
+      models: state.models.map(({ apiKey, contextTrials, nativeProfiles, ...m }) => ({
         ...m,
         missing: !existsSync(m.path),
       })),
@@ -281,6 +292,13 @@ export function createService(ctx, config = {}) {
     await runtime.updateTiming()
     const running = runtime.snapshot()
     const serverExe = runtime.exe()
+    const coreInfo = cores.snapshot(state.models)
+    const available = coreInfo.error
+      ? [
+          { id: 'llama', name: 'llama.cpp', native: true, ready: !!serverExe },
+          { id: 'tandem', name: 'tandem.cpp', native: true, ready: !!engines.exe('tandem') },
+        ]
+      : coreInfo.items
     const lanAddresses = Object.values(networkInterfaces())
       .flat()
       .filter((i) => i?.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.'))
@@ -292,7 +310,8 @@ export function createService(ctx, config = {}) {
       supportsPQ: !!(await engines.inspect('llama')).pq,
       serverExeFound: !!serverExe || !!engines.exe('tandem'),
       tandemExe: engines.exe('tandem'),
-      coreInfo: cores.snapshot(state.models),
+      coreInfo,
+      modelEngines: Object.fromEntries(state.models.map((m) => [m.id, modelEngines(m, available)])),
       coreSession: server.snapshot(),
       benchmark: bench.snapshot(),
       modelsDir: dir,
@@ -329,7 +348,11 @@ export function createService(ctx, config = {}) {
       }
     if (op === 'discover') return { ok: true, ids: await discover(args.port) }
     if (op === 'browse')
-      return browse(args.path, args.directoriesOnly === true, args.basalt === true)
+      return browse(
+        args.path,
+        args.directoriesOnly === true,
+        args.models === true ? 'all' : args.basalt === true,
+      )
     if (op === 'checkCores') {
       await cores.check(args.force === true)
       return { ok: true }
@@ -338,13 +361,22 @@ export function createService(ctx, config = {}) {
       cores.cancel()
       return { ok: true }
     }
-    if (op === 'installCore' || op === 'rollbackCore') {
-      if (server.live || bench.snapshot()) throw Error('请先停止托管内核和跑分')
-      await cores.apply(args.core, args.key, op === 'rollbackCore')
+    if (['installCore', 'rollbackCore', 'switchNative'].includes(op)) {
+      if (
+        server.live ||
+        bench.snapshot() ||
+        runtime.live ||
+        store.load().models.some((m) => m.runtime)
+      )
+        throw Error('请先停止正在运行的模型和跑分')
+      if (op === 'switchNative') cores.switchNative(args.core, args.external)
+      else await cores.apply(args.core, args.key, op === 'rollbackCore')
+      planner.invalidate()
       return { ok: true }
     }
     if (op === 'snapshot') await initialized
     const state = store.load()
+    if (op === 'stop' && state.coreSession?.id === args.id) return run({ op: 'stopCore' })
     if (
       server.live &&
       (['start', 'benchmark'].includes(op) ||
@@ -352,18 +384,59 @@ export function createService(ctx, config = {}) {
           args.id === server.live.model.id &&
           !['stopCore', 'testCore'].includes(op)))
     )
-      throw Error('请先在引擎页停止运行中的内核')
+      throw Error('请先停止正在运行的模型')
     switch (op) {
+      case 'setEngine': {
+        const model = lookup(state, args.id)
+        await chooseEngine(model, args.engine, cores.snapshot(state.models).items, (m) =>
+          plan(m, runtime.live?.budget),
+        )
+        store.save(state)
+        runtime.failures.delete(model.id)
+        return { ok: true, ...(!model.preferredCore ? await sync(state, model) : {}) }
+      }
+      case 'setCoreWindow': {
+        const m = lookup(state, args.id)
+        if (
+          !m.preferredCore ||
+          args.core !== m.preferredCore ||
+          (args.contextSize !== null &&
+            (!windows.includes(args.contextSize) ||
+              (m.contextTrain && args.contextSize > m.contextTrain)))
+        )
+          throw Error('无效的上下文窗口')
+        ;(m.coreWindows ??= {})[m.preferredCore] = args.contextSize
+        store.save(state)
+        return { ok: true }
+      }
+      case 'convertCore': {
+        if (server.live || runtime.live || state.models.some((x) => x.runtime))
+          throw Error('请先停止运行中的模型')
+        await cores.prepare(lookup(state, args.modelId))
+        return { ok: true }
+      }
+      case 'compareCore':
       case 'startCore': {
         if (cores.busy || runtime.live || server.live || state.models.some((x) => x.runtime))
           throw Error('请先等待安装完成并停止运行中的模型')
         if (state.coreSession && (await restoreCore(state)).warning) throw Error('请先恢复模型菜单')
-        const entry = cores.active(args.core)
         try {
-          const model = await server.launch(args.core, entry, state, args, (m) => {
+          const saveSession = (m) => {
             state.coreSession = m
             store.save(state)
-          })
+          }
+          const model =
+            op === 'compareCore'
+              ? await cores.withTask((job) =>
+                  race(
+                    { dir, server, cores, planner, engines, runtime, cfg },
+                    state,
+                    args,
+                    job,
+                    saveSession,
+                  ),
+                )
+              : await server.launch(args.core, cores.active(args.core), state, args, saveSession)
           const result = await sync(state, model)
           if (!result.registered || !server.live?.ready) throw Error(result.warning || '服务已退出')
           return { ok: true }
@@ -442,6 +515,18 @@ export function createService(ctx, config = {}) {
         const path = await realpath(args.path.trim().replace(/^"|"$/g, ''))
         const existing = state.models.find((m) => pathKey(m.path) === pathKey(path))
         const model = { path, name: basename(path), addedAt: Date.now(), id: 'm_' + randomUUID() }
+        if (/\.basalt$/i.test(path)) {
+          const file = await stat(path)
+          if (!file.isFile() || !file.size) throw Error('请选择有效的 .basalt 模型文件')
+          const info = { architecture: 'Basalt-Ada', sizeBytes: file.size }
+          if (op === 'inspect')
+            return { ok: true, format: 'basalt', info, alreadyAdded: existing?.id ?? null }
+          if (existing) throw Error('模型已在列表内')
+          Object.assign(model, info, { format: 'basalt', preferredCore: 'basalt' })
+          state.models.push(model)
+          store.save(state)
+          return { ok: true, id: model.id }
+        }
         applySettings(model, args)
         const result = await planner.inspect(model, runtime.live?.budget)
         if (op === 'inspect') return { ok: true, ...result, alreadyAdded: existing?.id ?? null }
@@ -453,6 +538,7 @@ export function createService(ctx, config = {}) {
           contextTrain: info.contextTrain,
         })
         await assignPort(state, model)
+        if (plan.tandemOK) model.tandemOK = true
         if (plan.contextSize) model.launch = plan
         else runtime.failures.set(model.id, plan.warnings.join(' '))
         state.models.push(model)
@@ -537,6 +623,11 @@ export function createService(ctx, config = {}) {
     const model = lookup(state, args.id)
     const { id } = model
     const active = runtime.live?.id === id
+    if (
+      model.format === 'basalt' &&
+      !['start', 'stop', 'select', 'remove', 'setArchLabel'].includes(op)
+    )
+      throw Error('Basalt 模型由 Basalt-Ada 管理')
     switch (op) {
       case 'quickTest': {
         const child = runtime.live
@@ -562,8 +653,25 @@ export function createService(ctx, config = {}) {
         state.currentId = id
         store.save(state)
         return { ok: true }
-      case 'start':
-        return start(state, model)
+      case 'start': {
+        if (
+          args.engine &&
+          args.engine !== modelEngines(model, cores.snapshot(state.models).items).selected
+        )
+          throw Error('引擎选择已变化，请重新启动')
+        if (!model.preferredCore) return start(state, model)
+        const core = model.preferredCore
+        if (cores.busy || runtime.live || server.live || state.models.some((m) => m.runtime))
+          throw Error('请先停止正在运行的模型')
+        const items = cores.snapshot(state.models).items
+        const choice = modelEngines(model, items).options.find((o) => o.id === core)
+        if (!choice?.available || !choice.window) throw Error('当前引擎不可用，请切换或重新安装')
+        if (core === 'ninfer' && !items.find((i) => i.id === core)?.copies?.[id]?.ready) {
+          if (args.prepare !== true) throw Error('请在「已安装」中确认生成文本副本')
+          await cores.prepare(model)
+        }
+        return run({ op: 'startCore', core, modelId: id, contextSize: coreWindow(model, core) })
+      }
       case 'stop':
         await runtime.stop(state, id)
         planner.invalidate()
@@ -693,7 +801,13 @@ export function createService(ctx, config = {}) {
   async function dispatch(req) {
     try {
       if (closed) throw Error('插件已卸载')
-      if (req.op === 'stopCore' && server.live) server.stop()
+      if (
+        (req.op === 'stopCore' || (req.op === 'stop' && server.live?.model.id === req.id)) &&
+        server.live
+      ) {
+        cores.cancel()
+        server.stop()
+      }
       if (req.op === 'cancelBenchmark')
         return bench.cancel(req.id) ? { ok: true } : { ok: false, error: '没有对应的跑分任务' }
       if (bench.snapshot() && changes.has(req.op) && req.op !== 'add')
@@ -715,6 +829,7 @@ export function createService(ctx, config = {}) {
     for (const m of state.connections ?? []) if (!closed) await sync(state, m)
     for (const model of state.models) {
       if (closed) return
+      if (model.format === 'basalt') continue
       try {
         if (!model.port) await assignPort(state, model)
         await plan(model)
@@ -730,7 +845,7 @@ export function createService(ctx, config = {}) {
     ? queue(async () => {
         const state = store.load()
         const target = state.models.find((m) => m.id === state.currentId) ?? state.models[0]
-        if (target) await start(state, target)
+        if (target) await run({ op: 'start', id: target.id })
       }).catch((err) => ctx.logger?.warn?.(err.message))
     : initialized
   return {

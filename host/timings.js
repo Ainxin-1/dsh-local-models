@@ -20,7 +20,7 @@ export function latestTiming(log) {
   return last
 }
 
-export async function measure({ port, alias, key, signal, prompt, limit = 96 }) {
+export async function measure({ port, alias, key, signal, prompt, limit = 96, wallOnly = false }) {
   const start = performance.now()
   const r = await fetch('http://127.0.0.1:' + port + '/v1/chat/completions', {
     method: 'POST',
@@ -46,6 +46,7 @@ export async function measure({ port, alias, key, signal, prompt, limit = 96 }) 
     throw Error('本地测速请求失败 HTTP ' + r.status)
   }
   let firstMs,
+    lastMs,
     usage,
     timing,
     done,
@@ -71,6 +72,7 @@ export async function measure({ port, alias, key, signal, prompt, limit = 96 }) 
       const c = x.choices?.[0]
       if (c?.delta?.content) {
         firstMs ??= performance.now() - start
+        lastMs = performance.now() - start
         text += c.delta.content
       }
       finish ||= c?.finish_reason
@@ -79,9 +81,10 @@ export async function measure({ port, alias, key, signal, prompt, limit = 96 }) 
     }
   }
   if (!firstMs || !text.trim() || (!done && !finish)) throw Error('未收到完整的可见回复')
+  if (wallOnly) timing = undefined
   const output = timing?.predicted_n ?? usage?.completion_tokens
   const input = timing?.prompt_n ?? usage?.prompt_tokens
-  const duration = performance.now() - start
+  const duration = wallOnly ? lastMs : performance.now() - start
   const tps =
     timing?.predicted_per_second ?? ((output - 1) * 1000) / Math.max(1, duration - firstMs)
   const pp = timing?.prompt_per_second ?? (input * 1000) / firstMs

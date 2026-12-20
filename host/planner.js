@@ -290,7 +290,7 @@ export function createPlanner(cfg, engines) {
     const choose = (m) => {
       const actual = { ...m }
       if (m.engine === 'tandem' && (!tandemOK || !engines?.exe('tandem')))
-        throw Error('tandem.cpp 需要受支持的 MoE 模型、CUDA 和 tandem-server')
+        throw Error('请在「引擎」页安装 tandem.cpp，并选择支持的 MoE 模型和 CUDA 显卡')
       if (!m.engine || m.engine === 'auto') actual.engine = 'llama'
       let p = recommend(info, hw, cfg, actual, proj)
       if (

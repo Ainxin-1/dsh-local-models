@@ -72,7 +72,10 @@ export async function editProvider(ctx, model, remove = false, library = [model]
         api: 'openai-completions',
         baseURL: 'http://127.0.0.1:' + port + '/v1',
         // Slow manual configurations can take minutes to prefill a cold prompt.
-        ...(launch.fitsEntirely === false ? { streamIdleTimeoutMs: 15 * 60 * 1000 } : {}),
+        ...(launch.fitsEntirely === false ||
+        (['llama', 'ninfer'].includes(model.core) && launch.contextSize >= 32768)
+          ? { streamIdleTimeoutMs: 15 * 60 * 1000 }
+          : {}),
         headers: { Authorization: 'Bearer ' + key },
         compat: model.remoteId
           ? { supportsDeveloperRole: false, maxTokensField: 'max_tokens' }

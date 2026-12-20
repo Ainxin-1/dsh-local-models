@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { existsSync, statSync } from 'node:fs'
+import { nativePath } from './native.js'
+import { existsSync, statSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { resolveServerExe } from './system.js'
@@ -17,7 +18,7 @@ export function stamp(path) {
   }
 }
 export function createEngines(cfg, dir) {
-  function exe(engine = 'llama') {
+  function external(engine = 'llama') {
     const llama = resolveServerExe(cfg, dir)
     if (engine !== 'tandem') return llama
     const file = process.platform === 'win32' ? 'tandem-server.exe' : 'tandem-server'
@@ -29,6 +30,15 @@ export function createEngines(cfg, dir) {
         llama && join(dirname(llama), file),
       ].find((p) => p && existsSync(p) && statSync(p).isFile()) || null
     )
+  }
+  function exe(engine = 'llama') {
+    const id = engine === 'tandem' ? 'tandem' : 'llama'
+    try {
+      const record = JSON.parse(readFileSync(join(dir, 'engine-versions.json'), 'utf8'))[id]
+      const managed = nativePath(id, record?.current)
+      if (managed) return record.external ? external(id) || managed : managed
+    } catch {}
+    return external(id)
   }
   async function inspect(engine) {
     const path = exe(engine),
@@ -49,7 +59,7 @@ export function createEngines(cfg, dir) {
     }
     return { available: true, path, ...(await caps.get(key)) }
   }
-  return { exe, inspect }
+  return { exe, inspect, external }
 }
 export function parseHelp(text) {
   return {
@@ -105,7 +115,7 @@ export function signature(info, model, hw, cfg, engine, projector, shards) {
     cfg.extraArgs,
     cfg.attachProjector,
     stamp(engine.exe()),
-    stamp(engine.exe('tandem')),
+    isTandemModel(info, model) ? stamp(engine.exe('tandem')) : null,
     model.engine || 'auto',
     model.contextSize,
     model.disableThinking,

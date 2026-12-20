@@ -10,13 +10,14 @@ const sizes = (n) =>
 const k = (n) => (n ? +(n / 1024).toFixed(2) + 'K' : '—')
 const title = (m) =>
   m.name
-    .replace(/\.gguf$/i, '')
+    .replace(/\.(gguf|basalt)$/i, '')
     .replace(/-\d{5}-of-\d{5}$/, '')
     .replace(/-mtp$/i, '')
     .replace(/[-_](?:P?T?Q|IQ|BF|F)\d[\w.]*$/i, '')
     .replace(/[-_]+/g, ' ')
 const file = (p) => p?.split(/[\\/]/).pop()
 const paths = {
+  chevron: 'M9 5l7 7-7 7',
   plus: 'M12 5v14M5 12h14',
   start: 'M7 4l13 8-13 8Z',
   stop: 'M5 5h14v14H5z',
@@ -61,7 +62,7 @@ function Btn({ icon, kind = '', children, ...props }) {
 async function call(op, args = {}, signal) {
   try {
     const timeout = AbortSignal.timeout(
-      ['benchmark', 'installCore'].includes(op)
+      ['start', 'benchmark', 'installCore', 'convertCore', 'compareCore'].includes(op)
         ? 3600000
         : ['snapshot', 'logs'].includes(op)
           ? 20000
@@ -262,38 +263,197 @@ function State({ live }) {
     </span>
   )
 }
-function Action({ s, m }) {
-  const current = s.data.running[0],
-    live = current?.id === m.id ? current : null
-  const cancel = live?.phase === 'loading'
-  return (
-    <Btn
-      kind={live ? '' : 'primary'}
-      icon={live ? 'stop' : 'start'}
-      disabled={
-        !cancel &&
-        (!!s.busy ||
-          !!s.data.coreSession ||
-          (!live && (m.missing || !s.data.serverExeFound || !!s.data.benchmark)))
+function engineFor(d, m) {
+  const info = d.modelEngines?.[m.id]
+  const selected = info?.selected ?? m.launch?.engine ?? 'llama'
+  const options = info?.options ?? [
+    {
+      id: selected,
+      name: engineName(selected),
+      available: !!d.serverExe,
+      window: m.launch?.contextSize,
+    },
+  ]
+  const choice = options.find((o) => o.id === selected)
+  const core = d.coreSession?.id === m.id ? d.coreSession : null
+  const live = core
+    ? {
+        ...core,
+        phase: core.ready ? 'ready' : 'loading',
+        endpoint: 'http://127.0.0.1:' + core.port + '/v1',
       }
-      onClick={() => {
-        if (
-          current &&
-          !live &&
-          !window.confirm('将停止当前运行的模型并启动 ' + title(m) + '，继续吗？')
-        )
-          return
-        s.act(
-          live ? 'stop' : 'start',
-          { id: m.id },
-          live ? '已停止' : '已启动，可在对话模型菜单中选择',
-        )
-      }}
-    >
-      {cancel ? '取消加载' : live ? '停止' : current ? '切换并启动' : '启动模型'}
-    </Btn>
+    : d.running.find((x) => x.id === m.id)
+  return {
+    selected,
+    options,
+    choice,
+    core,
+    live,
+    managed: !!m.preferredCore || !!core,
+    copy: d.coreInfo?.items.find((i) => i.id === 'ninfer')?.copies?.[m.id],
+  }
+}
+
+function EnginePicker({ s, m }) {
+  const d = s.data
+  const { selected, choice, options, core, live, managed, copy } = engineFor(d, m)
+  const converting = selected === 'ninfer' && !copy?.ready
+  const busy = !!(s.busy || d.benchmark || d.coreInfo?.task)
+  const current = d.coreSession || d.running[0]
+  const needStop = !!(!live && current && (managed || d.coreSession))
+  const cancel = live?.phase === 'loading'
+  async function start() {
+    if (live) return s.act(core ? 'stopCore' : 'stop', { id: m.id }, '模型已停止')
+    if (current && !confirm('将停止当前模型并启动 ' + title(m) + '，继续吗？')) return
+    if (
+      converting &&
+      !confirm(
+        '首次使用 NInfer 需要生成文本副本，约占 ' +
+          sizes(copy?.size || m.sizeBytes) +
+          '。保留原模型，转换完成后自动启动。继续吗？',
+      )
+    )
+      return
+    await s.act(
+      'start',
+      { id: m.id, engine: selected, prepare: converting },
+      '已启动，可在对话中选择这个模型',
+    )
+  }
+  return (
+    <div className="engine-picker">
+      <div className="flex">
+        <label className="grow">
+          推理引擎
+          <select
+            aria-label="推理引擎"
+            value={selected}
+            disabled={!!live || busy || m.missing}
+            onChange={async (e) => {
+              const engine = e.target.value
+              const r = await s.act('setEngine', { id: m.id, engine })
+              if (r?.ok) s.updateForm(m.id, {}, false)
+            }}
+          >
+            {options.map((o) => (
+              <option key={o.id} value={o.id} disabled={!o.available}>
+                {o.name}
+                {o.available ? '' : ' · ' + o.reason}
+              </option>
+            ))}
+          </select>
+        </label>
+        {!live && !choice?.available ? (
+          <Btn kind="primary" icon="down" onClick={() => s.go('engines')}>
+            去安装
+          </Btn>
+        ) : (
+          <Btn
+            kind={live ? '' : 'primary'}
+            icon={live ? 'stop' : 'start'}
+            disabled={!cancel && (busy || needStop || (!live && m.missing))}
+            onClick={start}
+          >
+            {cancel ? '取消启动' : live ? '停止模型' : current ? '切换并启动' : '启动模型'}
+          </Btn>
+        )}
+      </div>
+      <div className="flex">
+        <small className="grow">
+          {needStop
+            ? '请先停止正在运行的模型'
+            : live
+              ? (core?.stage || '') +
+                (core ? ' · ' + core.source + ' · ' : '') +
+                k(core?.contextSize || choice?.window) +
+                ' 上下文'
+              : !choice?.available
+                ? '请选择可用引擎或前往安装'
+                : converting
+                  ? '首次启动会生成约 ' + sizes(copy?.size || m.sizeBytes) + ' 的文本副本'
+                  : '上下文 ' +
+                    k(choice.window) +
+                    (managed ? ' · 仅文本' : m.launch?.mmproj ? ' · 支持图片' : '')}
+        </small>
+        {!live && choice?.available && (
+          <Btn kind="link" onClick={() => s.go('engines')}>
+            管理引擎
+          </Btn>
+        )}
+      </div>
+    </div>
   )
 }
+
+function ManagedSettings({ s, m }) {
+  const d = s.data
+  const { selected, choice, core, copy } = engineFor(d, m)
+  const task = d.coreInfo?.task
+  return (
+    <section>
+      <details>
+        <summary>高级设置</summary>
+        <label>
+          上下文窗口
+          <select
+            value={m.coreWindows?.[selected] ?? 'auto'}
+            disabled={!!(s.busy || core || task)}
+            onChange={(e) =>
+              s.act('setCoreWindow', {
+                id: m.id,
+                core: selected,
+                contextSize: e.target.value === 'auto' ? null : Number(e.target.value),
+              })
+            }
+          >
+            <option value="auto">自动</option>
+            {[2, 4, 8, 16, 32, 64, 128]
+              .filter((n) => !m.contextTrain || n * 1024 <= m.contextTrain)
+              .map((n) => (
+                <option key={n} value={n * 1024}>
+                  {n}K
+                </option>
+              ))}
+          </select>
+        </label>
+        {selected === 'ninfer' && copy?.ready && (
+          <>
+            <p>文本副本</p>
+            <code>{copy.file}</code>
+            {!core && (
+              <Btn
+                disabled={
+                  !!(s.busy || task || d.running.length || d.coreSession || !choice?.available)
+                }
+                onClick={() =>
+                  s.act(
+                    'compareCore',
+                    { modelId: m.id, contextSize: choice.window },
+                    '本次已使用通过实测的最快引擎',
+                  )
+                }
+              >
+                对比并启动最快
+              </Btn>
+            )}
+          </>
+        )}
+        {core?.ready && (
+          <Btn disabled={!!s.busy} onClick={() => s.act('testCore', {}, '测速完成')}>
+            测速
+          </Btn>
+        )}
+        {core?.comparison?.map((r) => (
+          <small key={r.core}>
+            {r.name} · {r.error || r.tps.toFixed(1) + ' 词元/秒'}
+          </small>
+        ))}
+        {core?.measurement && <Measurements row={core.measurement} />}
+      </details>
+    </section>
+  )
+}
+
 const perfModes = {
   manual: '手动 / 专家',
   smart: '智能',
@@ -522,22 +682,6 @@ function Expert({ s, m, v, plan, change }) {
     >
       <summary>专家参数</summary>
       <div className="fields">
-        <label>
-          推理引擎
-          <select
-            value={v.engine}
-            disabled={!!s.busy}
-            onChange={(e) => change({ engine: e.target.value })}
-          >
-            <option value="auto">自动</option>
-            <option value="llama" disabled={!s.data.serverExe}>
-              llama.cpp
-            </option>
-            <option value="tandem" disabled={!plan.tandemOK || !s.data.tandemExe}>
-              tandem.cpp{!s.data.tandemExe ? ' · 未安装' : !plan.tandemOK ? ' · 不适用' : ''}
-            </option>
-          </select>
-        </label>
         {pick('threads', 'CPU 线程', [0, 2, 4, 6, 8, 12, 16, 24, 32])}
         {pick('batch', '单会话批大小', [0, 128, 256, 512, 1024, 2048])}
         {plan.hasDraftHead && v.speculative && pick('drafts', '每步草稿数', [1, 2, 3, 4])}
@@ -553,83 +697,56 @@ function Expert({ s, m, v, plan, change }) {
     </details>
   )
 }
-function NativeFile({ path, setPath, start }) {
-  const [listing, set] = useState(null)
-  async function browse(path) {
-    const r = await call('browse', { path, basalt: true })
-    set(r)
-  }
-  return (
-    <>
-      <label>
-        Basalt 模型文件
-        <div className="flex">
-          <input
-            className="grow"
-            placeholder="选择 .basalt 文件"
-            value={path}
-            onChange={(e) => setPath(e.target.value.replaceAll('"', ''))}
-          />
-          <Btn icon="folder" onClick={() => (listing ? set(null) : browse(start || ''))}>
-            {listing ? '收起' : '浏览'}
-          </Btn>
-        </div>
-      </label>
-      {listing && (
-        <div className="core-files">
-          <Btn kind="link" onClick={() => browse('')}>
-            此电脑
-          </Btn>
-          {listing.path && (
-            <Btn kind="link" onClick={() => browse(listing.parent || '')}>
-              上一级
-            </Btn>
-          )}
-          <small>{listing.error || listing.path}</small>
-          {listing.entries?.map((f) => (
-            <Btn
-              key={f.path}
-              icon={f.kind === 'dir' ? 'folder' : 'cube'}
-              kind="plain"
-              onClick={() => (f.kind === 'dir' ? browse(f.path) : (setPath(f.path), set(null)))}
-            >
-              {f.name}
-            </Btn>
-          ))}
-          {!listing.entries?.length && listing.ok && <small>未找到 .basalt 文件</small>}
-        </div>
-      )}
-    </>
-  )
+const coreHints = {
+  llama: '通用 GGUF · 推荐',
+  tandem: '部分大型 MoE 模型',
+  strata: 'Qwen3.6 35B、Ornith',
+  poly: '多架构 GGUF',
+  basalt: 'Ada 显卡 · .basalt',
+  ninfer: 'Bonsai 27B · 纯文本',
 }
-function CoreRow({ s, item, pending }) {
+function CoreRow({ s, item, pending, caps, open, toggle }) {
   const { data: d } = s
-  const [path, setPath] = useState('')
-  const [selected, choose] = useState('')
-  const [windowK, resize] = useState(8)
   const id = item.id
   const info = d.coreInfo
   const task = info.task?.id === id ? info.task : null
-  const locked = !!(s.busy || pending || info.checking || info.task || d.coreSession || d.benchmark)
-  const basalt = id === 'basalt'
-  const choices = d.models.filter((m) => item.choices.includes(m.id))
-  const model = choices.find((m) => m.id === selected) || choices[0]
-  const label = !item.ready ? (item.current ? '修复' : '安装') : item.update ? '更新' : ''
-  const active = d.coreSession?.core === id
-  const status = !item.ready
+  const locked = !!(s.busy || info.task || d.coreSession || d.benchmark)
+  const inUse = !!d.running.length || !!d.stale?.length
+  const updating = locked || pending || info.checking || inUse
+  const native = item.native,
+    available = item.ready || item.usingOriginal
+  const engine = caps?.[id]
+  const ninfer = id === 'ninfer'
+  const label = !item.ready
     ? item.current
-      ? '文件不完整'
-      : '未安装'
+      ? '修复'
+      : item.usingOriginal
+        ? '下载并切换'
+        : '下载安装'
     : item.update
-      ? '有更新'
-      : item.latest
-        ? '已是最新'
-        : '已安装'
+      ? '更新'
+      : ''
+  const active = d.coreSession?.core === id
+  const status = item.usingOriginal
+    ? '使用本机版'
+    : !item.ready
+      ? item.current
+        ? '文件不完整'
+        : '未安装'
+      : item.update
+        ? '有更新'
+        : item.latest
+          ? '已是最新'
+          : '已安装'
   function install() {
-    const extra =
-      id === 'strata'
+    const extra = native
+      ? '已包含所需依赖。安装成功后自动使用下载版。' +
+        (item.original ? '原文件会保留，可随时切回。' : '')
+      : id === 'strata'
         ? ''
-        : '另含服务代码、独立 Python 及依赖' + (item.extra ? '和 CUDA 运行库' : '') + '。'
+        : ninfer
+          ? '另含转换器、分词器及独立 Python 依赖，请预留 8 GiB。'
+          : '另含服务代码、独立 Python 及依赖' + (item.extra ? '和 CUDA 运行库' : '') + '。'
     if (
       !confirm(
         label +
@@ -637,7 +754,7 @@ function CoreRow({ s, item, pending }) {
           item.name +
           ' ' +
           item.latest +
-          '？\n将从官方仓库下载并执行命令行自检，内核包 ' +
+          '？\n优先通过国内镜像下载，校验后执行命令行自检。引擎包 ' +
           sizes(item.size) +
           '。' +
           extra +
@@ -647,131 +764,161 @@ function CoreRow({ s, item, pending }) {
       )
     )
       return
-    s.act('installCore', { core: id, key: item.key }, item.name + ' 已' + label)
+    s.act(
+      'installCore',
+      { core: id, key: item.key },
+      item.name + ' 已启用，请在「已安装」中选择模型',
+    )
   }
+  const match = d.models.some((m) =>
+    d.modelEngines?.[m.id]?.options.some((o) => o.id === id && o.available),
+  )
+  const running =
+    active || d.running.some((r) => d.models.find((m) => m.id === r.id)?.launch?.engine === id)
+  const issue = item.blocked || item.error
+  const stage = active
+    ? d.coreSession.stage
+    : running
+      ? '运行中'
+      : task
+        ? '处理中'
+        : item.blocked
+          ? '不支持'
+          : item.error && !item.latest && !available && !item.current
+            ? '检查失败'
+            : status
+  const features =
+    engine?.available &&
+    [engine.mtp && 'MTP', engine.window && '独立草稿窗口', engine.pq && 'PQ2_0M']
+      .filter(Boolean)
+      .join(' · ')
+  const summaryId = 'engine-info-' + id
   return (
-    <div className="score core-row">
-      <div className="flex">
-        <div className="grow">
-          <div className="flex">
+    <div className="core-row">
+      <div className="core-line">
+        <button
+          type="button"
+          className="core-toggle"
+          aria-expanded={open}
+          aria-controls={summaryId}
+          onClick={toggle}
+          title={issue || '查看版本和适用模型'}
+        >
+          <span className="core-name">
+            <Icon name="chevron" />
             <b>{item.name}</b>
-            <span className={'state ' + (item.ready ? 'ready' : '')}>
-              <i />
-              {active ? d.coreSession.stage : status}
-            </span>
-          </div>
-          <small>
-            {item.current || item.latest || item.repo}
-            {item.update ? ' → ' + item.latest : ''}
-            {item.latest && label ? ' · 内核包 ' + sizes(item.size) : ''}
-          </small>
-        </div>
-        {!task && label && (
-          <Btn
-            icon="down"
-            kind="primary"
-            disabled={locked || !item.latest || !!item.blocked || !info.root}
-            onClick={install}
-          >
-            {label}
-          </Btn>
-        )}
-        {item.previous && (
-          <Btn
-            disabled={locked}
-            title={item.previous}
-            onClick={() =>
-              confirm('切换到 ' + item.previous + '？') &&
-              s.act('rollbackCore', { core: id }, '已切换版本')
+          </span>
+          <span className="core-hint">{coreHints[id] || item.models}</span>
+          <span
+            className={
+              'state ' +
+              (task
+                ? 'loading'
+                : running
+                  ? 'ready'
+                  : item.blocked || (item.error && !item.latest && !available)
+                    ? 'core-issue'
+                    : available
+                      ? 'ready'
+                      : '')
             }
           >
-            回退
-          </Btn>
-        )}
-      </div>
-      <small>{item.models}</small>
-      {item.blocked && <small>{item.blocked}</small>}
-      {item.error && <small role="alert">{item.error}</small>}
-      {task && (
-        <div className="perf">
-          <div className="flex">
-            <div className="grow">
-              {task.stage}
-              {task.done
-                ? ' · ' + sizes(task.done) + (task.total ? ' / ' + sizes(task.total) : '')
-                : ''}
-            </div>
+            <i />
+            {stage}
+          </span>
+        </button>
+        <div className="core-action">
+          {task ? (
             <Btn onClick={() => call('cancelCore')}>取消</Btn>
-          </div>
+          ) : label && !item.blocked ? (
+            <Btn
+              icon="down"
+              kind="primary"
+              disabled={updating || !item.latest || !info.root}
+              onClick={install}
+            >
+              {label}
+            </Btn>
+          ) : available && match && !item.blocked ? (
+            <Btn kind="link" onClick={() => s.go('library')}>
+              去选模型
+            </Btn>
+          ) : (
+            <Btn kind="plain" aria-expanded={open} aria-controls={summaryId} onClick={toggle}>
+              {open ? '收起' : '详情'}
+            </Btn>
+          )}
+        </div>
+      </div>
+      {task && (
+        <div className="core-progress" role="status">
+          <small>
+            {task.stage}
+            {task.done
+              ? ' · ' + sizes(task.done) + (task.total ? ' / ' + sizes(task.total) : '')
+              : ''}
+          </small>
           <progress max={task.total || 1} value={task.total ? task.done : undefined} />
         </div>
       )}
-      {item.ready &&
-        !active &&
-        !item.blocked &&
-        (!basalt && !choices.length ? (
-          <small>已安装的模型中暂无匹配项</small>
-        ) : (
-          <details>
-            <summary>启动模型</summary>
-            {basalt ? (
-              <NativeFile start={d.downloadDir} path={path} setPath={setPath} />
-            ) : (
-              <label>
-                本地 GGUF
-                <select value={model?.id} onChange={(e) => choose(e.target.value)}>
-                  {choices.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <div className="flex">
-              <label className="grow">
-                上下文
-                <select value={windowK} onChange={(e) => resize(Number(e.target.value))}>
-                  {[2, 4, 8, 16, 32, 64, 128].map((n) => (
-                    <option key={n} value={n}>
-                      {n}K
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <Btn
-                kind="primary"
-                icon="start"
-                disabled={locked || !!d.running.length || (basalt ? !path : !model)}
-                onClick={() =>
-                  s.act(
-                    'startCore',
-                    { core: id, path, modelId: model?.id, contextSize: windowK * 1024 },
-                    '对话自检通过，已接入模型菜单',
-                  )
-                }
-              >
-                启动
-              </Btn>
-            </div>
-            <small>
-              {d.running.length
-                ? '请先停止已运行的模型'
-                : '本机文本服务 · 启动时发送一条固定短消息验证对话'}
-            </small>
-          </details>
-        ))}
-      {item.dir && (
-        <details>
-          <summary>安装位置</summary>
-          <small>{item.dir}</small>
-          <small>{item.repo}</small>
-        </details>
-      )}
+      <div id={summaryId} className="core-detail" hidden={!open}>
+        {item.blocked && <small className="core-issue">{item.blocked}</small>}
+        {item.error && item.error !== item.blocked && (
+          <small className="core-issue">{item.error}</small>
+        )}
+        <small>{item.models}</small>
+        <small>
+          {item.repo}
+          {features ? ' · ' + features : ''}
+        </small>
+        {item.current && <small>下载版　{item.current}</small>}
+        {item.latest && label && (
+          <small>
+            可下载　{item.latest} · {sizes(item.size)}
+          </small>
+        )}
+        {item.original && <small>本机版　{item.original}</small>}
+        {item.dir && <small>安装位置　{item.dir}</small>}
+        <div className="flex">
+          {available && !match && !item.blocked && (
+            <Btn kind="link" onClick={() => s.go('add')}>
+              添加模型
+            </Btn>
+          )}
+          {item.original && item.ready && (
+            <Btn
+              disabled={updating}
+              onClick={() =>
+                s.act(
+                  'switchNative',
+                  { core: id, external: !item.usingOriginal },
+                  item.usingOriginal ? '已使用下载版' : '已恢复本机版',
+                )
+              }
+            >
+              {item.usingOriginal ? '使用下载版' : '切回本机版'}
+            </Btn>
+          )}
+          {item.previous && (
+            <Btn
+              disabled={updating}
+              title={item.previous}
+              onClick={() =>
+                confirm('切换到 ' + item.previous + '？') &&
+                s.act('rollbackCore', { core: id }, '已切换版本')
+              }
+            >
+              回退
+            </Btn>
+          )}
+        </div>
+      </div>
     </div>
   )
 }
-function CoreList({ s }) {
+
+function CoreList({ s, caps }) {
+  const [expanded, expand] = useState(null)
   const [pending, wait] = useState(false)
   const info = s.data.coreInfo
   async function check(force) {
@@ -785,11 +932,11 @@ function CoreList({ s }) {
     if (info && !info.error && !info.task) check(false)
   }, [])
   if (info?.error) return <section role="alert">{info.error}</section>
-  if (!info) return <section>请重新启动 Harness 加载内核管理功能。</section>
+  if (!info) return <section>请重新启动 Harness 加载引擎管理功能。</section>
   return (
     <section className="core-list">
-      <div className="flex">
-        <h3 className="grow">推理内核</h3>
+      <div className="flex core-head">
+        <h3 className="grow">推理引擎</h3>
         <Btn
           icon="refresh"
           disabled={pending || info.checking || !!info.task}
@@ -798,14 +945,38 @@ function CoreList({ s }) {
           {pending || info.checking ? '检查中…' : '检查更新'}
         </Btn>
       </div>
-      <small>Windows x64 · NVIDIA　只运行后台服务，直接在 Harness 中对话。</small>
+
+      {(s.data.running.length > 0 ||
+        s.data.stale?.length > 0 ||
+        s.data.coreSession ||
+        s.data.benchmark) && (
+        <small className="core-note">请先停止模型或跑分，再安装或切换引擎。</small>
+      )}
       {info.items.map((item) => (
-        <CoreRow key={item.id} s={s} item={item} pending={pending} />
+        <CoreRow
+          key={item.id}
+          s={s}
+          item={item}
+          pending={pending}
+          caps={caps}
+          open={expanded === item.id}
+          toggle={() => expand((old) => (old === item.id ? null : item.id))}
+        />
       ))}
-      <div className="score">
+      <details className="engine-footer">
+        <summary>
+          国内镜像优先 · 自动切换
+          {!pending && !info.checking && info.items.some((i) => i.error) && (
+            <span className="core-issue">　部分版本检查失败，点引擎名查看</span>
+          )}
+        </summary>
+        <small>
+          检查更新和下载都会自动换源，最后尝试官方源。新版本需核对官方校验信息。部分依赖来自 PyPI 和
+          Hugging Face。
+        </small>
         <small>{info.root ? '安装目录　' + info.root : '请先在模型市场设置本机下载目录'}</small>
         {info.at > 0 && <small>上次检查　{new Date(info.at).toLocaleString()}</small>}
-      </div>
+      </details>
     </section>
   )
 }
@@ -828,10 +999,16 @@ function CoreSession({ s }) {
             测速
           </Btn>
         )}
-        <Btn icon="stop" onClick={() => s.act('stopCore', {}, '已停止内核')}>
+        <Btn icon="stop" onClick={() => s.act('stopCore', {}, '已停止引擎')}>
           {m.ready ? '停止' : '取消启动'}
         </Btn>
       </div>
+      {m.comparison?.map((r) => (
+        <small key={r.core}>
+          {r.name} ·{' '}
+          {r.error || r.tps.toFixed(1) + ' 词元/秒 · 首字 ' + Math.round(r.firstMs) + ' ms'}
+        </small>
+      ))}
       {m.measurement && <Measurements row={m.measurement} />}
     </div>
   )
@@ -848,8 +1025,14 @@ function Connections({ s }) {
     [error, fail] = useState(''),
     [loading, wait] = useState(false)
   useEffect(() => {
-    call('engines').then(show)
-  }, [])
+    let active = true
+    call('engines').then((r) => {
+      if (active) show(r)
+    })
+    return () => {
+      active = false
+    }
+  }, [d.serverExe, d.tandemExe])
   async function find() {
     wait(true)
     fail('')
@@ -863,38 +1046,8 @@ function Connections({ s }) {
   }
   return (
     <div className="panel engines">
-      <CoreList s={s} />
-      <section>
-        <h3>本地运行库</h3>
-        {['llama', 'tandem'].map((name) => {
-          const engine = caps?.[name]
-          return (
-            <div key={name} className="score">
-              <div className="flex">
-                <b className="grow">{engineName(name)}</b>
-                <span className={'state ' + (engine?.available ? 'ready' : '')}>
-                  <i />
-                  {!caps ? '检测中' : engine?.available ? '已找到' : '未找到'}
-                </span>
-              </div>
-              <small>
-                {engine?.path ||
-                  (name === 'tandem'
-                    ? '为支持的 MoE 模型配置 tandemExe 或 TANDEM_SERVER'
-                    : '配置 serverExe 或 LLAMA_SERVER')}
-              </small>
-              {engine?.available && (
-                <small>
-                  {[engine.mtp && 'MTP', engine.window && '独立草稿窗口', engine.pq && 'PQ2_0M']
-                    .filter(Boolean)
-                    .join(' · ') || '未检测到扩展参数'}
-                </small>
-              )}
-            </div>
-          )
-        })}
-      </section>
-      <section>
+      <CoreList s={s} caps={caps} />
+      <section className="manual-connect">
         <details>
           <summary>高级 · 手动接入其他本机服务</summary>
           <small>
@@ -1296,7 +1449,7 @@ function Settings({ s, m, live }) {
 function Details({ s, m }) {
   const { data: d } = s
   const id = m.id,
-    live = d.running.find((x) => x.id === id),
+    { live, core, managed } = engineFor(d, m),
     p = m.launch || {}
   const [log, setLog] = useState(null),
     [label, setLabel] = useState(m.archLabel || '')
@@ -1324,32 +1477,36 @@ function Details({ s, m }) {
               ? '启动用时 ' + ((live.readyAt - live.since) / 1000).toFixed(1) + ' 秒'
               : ''}
           </small>
-          <Action s={s} m={m} />
         </div>
         <h2>{title(m)}</h2>
-        <small className="path" title={m.path}>
-          {m.name}
-        </small>
-        <div className="facts">
-          {[
-            ['文件大小', sizes(m.sizeBytes)],
-            ['原生上下文', k(m.contextTrain)],
-            ['GPU 层数', p.hybrid ? '自动' : (p.gpuLayers ?? '—')],
-            ['端口', m.port],
-          ].map(([a, b]) => (
-            <div key={a}>
-              <small>{a}</small>
-              <b>{b}</b>
-            </div>
-          ))}
-        </div>
-        {live?.phase === 'ready' && (
-          <div className="flex endpoint">
-            <code className="grow">{live.endpoint}</code>
-            <Copy value={live.endpoint} />
+
+        <EnginePicker s={s} m={m} />
+        <details className="model-info">
+          <summary>模型信息</summary>
+          <small className="path" title={m.path}>
+            {m.name}
+          </small>
+          <div className="facts">
+            {[
+              ['文件大小', sizes(m.sizeBytes)],
+              ['原生上下文', k(m.contextTrain)],
+              ['GPU 层数', managed || p.hybrid ? '自动' : (p.gpuLayers ?? '—')],
+              ['端口', core?.port ?? (managed ? '自动' : m.port)],
+            ].map(([a, b]) => (
+              <div key={a}>
+                <small>{a}</small>
+                <b>{b}</b>
+              </div>
+            ))}
           </div>
-        )}
-        {(m.missing || d.launchFailures[id]) && (
+          {live?.phase === 'ready' && (
+            <div className="flex endpoint">
+              <code className="grow">{live.endpoint}</code>
+              <Copy value={live.endpoint} />
+            </div>
+          )}
+        </details>
+        {(m.missing || (!managed && d.launchFailures[id])) && (
           <div className="alert warn">
             {m.missing ? '模型文件不存在，请检查路径。' : d.launchFailures[id]}
             <Btn kind="link" onClick={logs}>
@@ -1382,38 +1539,51 @@ function Details({ s, m }) {
           </>
         )}
       </section>
-      <Settings s={s} m={m} live={live} />
-      <section>
-        <Toggle
-          text="局域网访问"
-          hint={m.lanAccess ? '密钥 ' + d.apiKeys[id] : '仅本机 · 127.0.0.1'}
-          checked={m.lanAccess}
-          disabled={!!s.busy}
-          onChange={(x) => lan(x)}
-        />
-        {m.lanAccess && (
-          <>
-            {d.lanAddresses.map((ip) => {
-              const value = 'http://' + ip + ':' + m.port + '/v1'
-              return (
-                <div key={ip}>
-                  <code>{value}</code>
-                  <Copy value={value} />
-                </div>
-              )
-            })}
-            <Btn onClick={() => lan(true, true)}>重置密钥</Btn>
-          </>
-        )}
-      </section>
+      {managed ? (
+        <ManagedSettings s={s} m={m} />
+      ) : (
+        <section>
+          <details className="advanced-settings">
+            <summary>高级设置</summary>
+            <Settings s={s} m={m} live={live} />
+            <section>
+              <Toggle
+                text="局域网访问"
+                hint={m.lanAccess ? '密钥 ' + d.apiKeys[id] : '仅本机 · 127.0.0.1'}
+                checked={m.lanAccess}
+                disabled={!!s.busy}
+                onChange={(x) => lan(x)}
+              />
+              {m.lanAccess && (
+                <>
+                  {d.lanAddresses.map((ip) => {
+                    const value = 'http://' + ip + ':' + m.port + '/v1'
+                    return (
+                      <div key={ip}>
+                        <code>{value}</code>
+                        <Copy value={value} />
+                      </div>
+                    )
+                  })}
+                  <Btn onClick={() => lan(true, true)}>重置密钥</Btn>
+                </>
+              )}
+            </section>
+          </details>
+        </section>
+      )}
       <section>
         <details>
           <summary>文件与服务</summary>
           <p>模型路径</p>
           <code>{m.path}</code>
           <Copy value={m.path} />
-          <p>{engineName(p.engine)}</p>
-          <code>{(p.engine === 'tandem' ? d.tandemExe : d.serverExe) || '未找到'}</code>
+          {!managed && (
+            <>
+              <p>{engineName(p.engine)}</p>
+              <code>{(p.engine === 'tandem' ? d.tandemExe : d.serverExe) || '未找到'}</code>
+            </>
+          )}
           <p>架构别名</p>
           <div className="flex">
             <input
@@ -1423,31 +1593,33 @@ function Details({ s, m }) {
             />
             <Btn onClick={() => s.act('setArchLabel', { id, label }, '已保存')}>保存</Btn>
           </div>
+          <div className="flex bottom">
+            {!managed && (
+              <Btn
+                icon="log"
+                kind="plain"
+                onClick={async () => {
+                  await logs()
+                  document.querySelector('.lm .panel')?.scrollIntoView({ block: 'start' })
+                }}
+              >
+                服务日志
+              </Btn>
+            )}
+            <div className="grow" />
+            <Btn
+              icon="trash"
+              kind="plain danger"
+              disabled={!!s.busy || !!core}
+              onClick={() => {
+                if (confirm('从列表移除 ' + title(m) + '？运行中的服务会停止，磁盘文件将保留。'))
+                  s.act('remove', { id }, '已从列表移除')
+              }}
+            >
+              移除模型
+            </Btn>
+          </div>
         </details>
-        <div className="flex bottom">
-          <Btn
-            icon="log"
-            kind="plain"
-            onClick={async () => {
-              await logs()
-              document.querySelector('.lm .panel')?.scrollIntoView({ block: 'start' })
-            }}
-          >
-            服务日志
-          </Btn>
-          <div className="grow" />
-          <Btn
-            icon="trash"
-            kind="plain danger"
-            disabled={!!s.busy}
-            onClick={() => {
-              if (confirm('从列表移除 ' + title(m) + '？运行中的服务会停止，磁盘文件将保留。'))
-                s.act('remove', { id }, '已从列表移除')
-            }}
-          >
-            移除模型
-          </Btn>
-        </div>
       </section>
     </div>
   )
@@ -1457,14 +1629,14 @@ function Library({ s, active, choose, add }) {
   const d = s.data
   const m =
     d.models.find((x) => x.id === active) ||
-    d.models.find((x) => x.id === (d.running[0]?.id || d.currentId)) ||
+    d.models.find((x) => x.id === (d.coreSession?.id || d.running[0]?.id || d.currentId)) ||
     d.models[0]
   if (!m)
     return (
       <div className="empty">
         <Icon name="cube" />
         <h2>添加第一个本地模型</h2>
-        <p>选择已有的 GGUF 文件，或去模型市场下载。</p>
+        <p>选择已有的 GGUF 或 .basalt 文件，或去模型市场下载。</p>
         <Btn kind="primary" icon="folder" onClick={add}>
           选择文件
         </Btn>
@@ -1482,29 +1654,30 @@ function Library({ s, active, choose, add }) {
         )}
         {d.models
           .filter((x) => x.name.toLowerCase().includes(q.toLowerCase()))
-          .map((x) => (
-            <button
-              type="button"
-              className="model"
-              key={x.id}
-              aria-pressed={m.id === x.id}
-              title={x.path}
-              onClick={() => choose(x.id)}
-            >
-              <div className="flex">
-                <Icon name="cube" />
-                <span className="grow">{x.archLabel || x.architecture}</span>
-                {x.missing ? '文件缺失' : <State live={d.running.find((r) => r.id === x.id)} />}
-              </div>
-              <strong>{title(x)}</strong>
-              <small>
-                {sizes(x.sizeBytes)} · {x.contextSize == null ? '自动 ' : ''}
-                {k(x.launch?.contextSize)}
-                {x.launch?.mmproj ? ' · 视觉' : ''}
-                {x.launch?.speculative ? ' · MTP' : ''}
-              </small>
-            </button>
-          ))}
+          .map((x) => {
+            const { live, core, choice } = engineFor(d, x)
+            return (
+              <button
+                type="button"
+                className="model"
+                key={x.id}
+                aria-pressed={m.id === x.id}
+                title={x.path}
+                onClick={() => choose(x.id)}
+              >
+                <div className="flex">
+                  <Icon name="cube" />
+                  <span className="grow">{x.archLabel || x.architecture}</span>
+                  {x.missing ? '文件缺失' : <State live={live} />}
+                </div>
+                <strong>{title(x)}</strong>
+                <small>
+                  {sizes(x.sizeBytes)} · {core?.source || choice?.name} ·{' '}
+                  {k(core?.contextSize || choice?.window)}
+                </small>
+              </button>
+            )
+          })}
       </aside>
       <Details key={m.id} s={s} m={m} />
     </div>
@@ -1523,7 +1696,7 @@ function Importer({ s, done }) {
     fail('')
     info(null)
     set(p)
-    const r = await call(inspect ? 'inspect' : 'browse', { path: p, attachProjector })
+    const r = await call(inspect ? 'inspect' : 'browse', { path: p, attachProjector, models: true })
     if (serial.current !== id) return
     wait(false)
     if (!r.ok) fail(r.error)
@@ -1539,7 +1712,7 @@ function Importer({ s, done }) {
     <div className="panel">
       <section>
         <div className="flex">
-          <h2 className="grow">添加 GGUF 模型</h2>
+          <h2 className="grow">添加本地模型</h2>
           <Btn icon="close" title="取消添加" onClick={() => done()} />
         </div>
         <form
@@ -1547,7 +1720,7 @@ function Importer({ s, done }) {
           onSubmit={(e) => {
             e.preventDefault()
             const p = path.trim().replace(/^"|"$/g, '')
-            open(p, /\.gguf$/i.test(p))
+            open(p, /\.(gguf|basalt)$/i.test(p))
           }}
         >
           <input
@@ -1571,26 +1744,32 @@ function Importer({ s, done }) {
         ) : preview ? (
           <>
             <h3>{file(path)}</h3>
-            <p>
-              {preview.info.architecture} · {sizes(preview.info.sizeBytes)} ·{' '}
-              {preview.info.layerCount} 层 · 原生 {k(preview.info.contextTrain)}
-            </p>
-            <p>
-              自动上下文 {k(plan.contextSize)}　模型预计占用 {sizes(plan.estimatedVramBytes)}
-            </p>
-            {plan.mmprojAvailable && (
-              <Toggle
-                text="视觉输入"
-                hint={file(plan.mmprojAvailable)}
-                checked={!!plan.mmproj}
-                onChange={(x) => open(path, true, x)}
-              />
+            {preview.format === 'basalt' ? (
+              <p>Basalt-Ada · {sizes(preview.info.sizeBytes)}</p>
+            ) : (
+              <>
+                <p>
+                  {preview.info.architecture} · {sizes(preview.info.sizeBytes)} ·{' '}
+                  {preview.info.layerCount} 层 · 原生 {k(preview.info.contextTrain)}
+                </p>
+                <p>
+                  自动上下文 {k(plan.contextSize)}　模型预计占用 {sizes(plan.estimatedVramBytes)}
+                </p>
+                {plan.mmprojAvailable && (
+                  <Toggle
+                    text="视觉输入"
+                    hint={file(plan.mmprojAvailable)}
+                    checked={!!plan.mmproj}
+                    onChange={(x) => open(path, true, x)}
+                  />
+                )}
+                {[...plan.warnings, ...preview.companions.problems].map((x, i) => (
+                  <div key={i} className="alert warn">
+                    {x}
+                  </div>
+                ))}
+              </>
             )}
-            {[...plan.warnings, ...preview.companions.problems].map((x, i) => (
-              <div key={i} className="alert warn">
-                {x}
-              </div>
-            ))}
             <div className="flex bottom">
               <Btn onClick={() => open(dir?.path || '')}>重新选择</Btn>
               <Btn
@@ -1600,7 +1779,7 @@ function Importer({ s, done }) {
                   if (preview.alreadyAdded) return done(preview.alreadyAdded)
                   const r = await s.act(
                     'add',
-                    { path, attachProjector: !!plan.mmproj },
+                    { path, attachProjector: !!plan?.mmproj },
                     '已加入模型库',
                   )
                   if (r?.ok) done(r.id)
@@ -1633,7 +1812,7 @@ function Importer({ s, done }) {
                 {x.size ? sizes(x.size) : '›'}
               </Btn>
             ))}
-            {dir && !dir.entries.length && <p>此处没有 GGUF 文件或子目录</p>}
+            {dir && !dir.entries.length && <p>此处没有模型文件或子目录</p>}
           </>
         )}
       </section>
@@ -1937,6 +2116,7 @@ function LocalModelsPanel() {
     [active, choose] = useState(null)
   const s = {
     ...service,
+    go,
     forms,
     updateForm(id, draft, custom) {
       setForms((old) => ({ ...old, [id]: { draft, custom } }))
@@ -1968,13 +2148,36 @@ function LocalModelsPanel() {
           !s.fail && <p>正在读取模型…</p>
         ) : (
           <>
-            <Memory hw={s.data.hardware} />
-            <CoreSession s={s} />
-            {!s.data.serverExeFound && tab !== 'engines' && (
-              <div className="alert warn">
-                未找到 llama-server，请在插件配置中填写 serverExe 路径。
+            {tab !== 'engines' && <Memory hw={s.data.hardware} />}
+            {(tab !== 'library' ||
+              !s.data.models.some((x) => x.id === s.data.coreSession?.id) ||
+              (active && active !== s.data.coreSession?.id)) && <CoreSession s={s} />}
+            {tab !== 'engines' && s.data.coreInfo?.task && (
+              <div className="perf">
+                <div className="flex">
+                  <span className="grow">
+                    {s.data.coreInfo.task.stage}{' '}
+                    {s.data.coreInfo.task.done ? sizes(s.data.coreInfo.task.done) : ''}
+                  </span>
+                  <Btn onClick={() => call('cancelCore')}>取消</Btn>
+                </div>
+                <progress
+                  max={s.data.coreInfo.task.total || 1}
+                  value={s.data.coreInfo.task.total ? s.data.coreInfo.task.done : undefined}
+                />
               </div>
             )}
+            {!s.data.serverExe &&
+              !s.data.models.length &&
+              tab === 'library' &&
+              !s.data.coreSession && (
+                <div className="alert warn">
+                  {s.data.tandemExe ? '需要运行普通 GGUF 模型？' : '还没有安装通用推理引擎。'}{' '}
+                  <Btn kind="primary" icon="down" onClick={() => go('engines')}>
+                    去安装 llama.cpp
+                  </Btn>
+                </div>
+              )}
             {tab === 'engines' ? (
               <Connections s={s} />
             ) : tab === 'library' ? (

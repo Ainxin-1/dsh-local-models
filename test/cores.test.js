@@ -162,7 +162,7 @@ test('update, failed update and rollback preserve working versions and leave mod
   await m.apply('poly', 'polyr1')
   const orig = m.active('poly')
   await m.check()
-  assert.equal(s.checks, 3)
+  assert.equal(s.checks, 6)
   s.version = 'r2'
   s.fail = true
   await m.check(true)
@@ -199,7 +199,7 @@ test('an offline release does not block other checks or disable the existing ins
   await m.apply('strata', 'stratar1')
   s.unavailable = 'strata'
   await m.check(true)
-  const [strata, poly] = m.snapshot().items
+  const [strata, poly] = m.snapshot().items.filter(x=>!x.native)
   assert(strata.ready && strata.error && !strata.latest)
   assert.equal(poly.latest, 'r1')
 })

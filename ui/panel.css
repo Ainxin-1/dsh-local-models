@@ -588,52 +588,204 @@
   }
 }
 
+.lm .core-list {
+  padding-block: 14px 6px;
+}
 .lm .core-list h3 {
   margin: 0;
 }
-.lm .core-list small,
-.lm .core-list summary {
-  overflow-wrap: anywhere;
+.lm .core-list .core-head {
+  margin-bottom: 10px;
 }
-.lm .core-list .score {
-  padding: 16px 0 6px;
-  margin-top: 14px;
-}
-.lm .core-list .state {
-  font-size: 12px;
-}
-.lm .core-list details {
-  margin-top: 10px;
+.lm .core-head .lm-btn,
+.lm .core-action .lm-btn {
+  padding: 5px 10px;
   font-size: 13px;
+  gap: 6px;
 }
-.lm .core-list summary {
+.lm .core-note {
+  margin-bottom: 8px;
+}
+.lm .core-row {
+  border-top: 1px solid var(--edge);
+}
+.lm .core-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px;
+  align-items: center;
+  gap: 12px;
+  min-height: 49px;
+}
+.lm button.core-toggle {
+  display: grid;
+  grid-template-columns: minmax(134px, 0.8fr) minmax(110px, 1.5fr) 98px;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 5px 4px;
+  border: 0;
+}
+.lm button.core-toggle[aria-expanded='true'] {
   color: var(--blue);
 }
-.lm .core-row label {
-  display: block;
-  margin: 12px 0;
-}
-.lm .core-row select {
-  max-width: 100%;
-  display: block;
-  margin-top: 6px;
-  width: 100%;
-}
-.lm .core-row .flex input {
-  width: 12em;
-  min-width: 0;
-}
-.lm .core-files {
-  max-height: 200px;
-  overflow: auto;
-}
-.lm .core-files .plain {
+.lm .core-name {
   display: flex;
-  white-space: normal;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.lm .core-name svg {
+  color: var(--dim);
+  transition: transform 0.15s;
+}
+.lm .core-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+  color: var(--blue);
+}
+.lm .core-hint {
+  color: var(--dim);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.lm .core-action {
+  display: flex;
+  justify-content: flex-end;
+}
+.lm .core-action .lm-btn {
+  white-space: nowrap;
+}
+.lm .core-detail {
+  background: var(--soft);
+  margin: 0 0 10px;
+  border-radius: 9px;
+  padding: 11px 14px;
   overflow-wrap: anywhere;
-  text-align: left;
+}
+.lm .core-detail small + small,
+.lm .engine-footer small {
+  margin-top: 4px;
+}
+.lm .core-detail .flex:not(:empty) {
+  margin-top: 10px;
+}
+.lm .core-detail .flex:empty {
+  display: none;
+}
+.lm .core-list .core-issue {
+  color: light-dark(#965400, #f8bd71);
+}
+.lm .core-progress {
+  padding: 0 4px 10px;
+}
+.lm .core-progress progress {
+  display: block;
+  width: 100%;
+  accent-color: var(--blue);
+  height: 7px;
+  margin-top: 5px;
+}
+.lm .engine-footer {
+  border-top: 1px solid var(--edge);
+  padding: 10px 0 6px;
+  font-size: 12px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.lm .engines .manual-connect {
+  padding-block: 12px;
+  font-size: 13px;
 }
 .lm .perf .flex .grow {
   overflow-wrap: anywhere;
   min-width: 0;
+}
+@container (max-width:640px) {
+  .lm .core-hint {
+    display: none;
+  }
+  .lm .core-line {
+    grid-template-columns: minmax(0, 1fr) 104px;
+    gap: 6px;
+    min-height: 46px;
+  }
+  .lm button.core-toggle {
+    grid-template-columns: minmax(0, 1fr) 78px;
+    gap: 4px;
+    padding-inline: 0;
+  }
+  .lm .core-name {
+    gap: 4px;
+    font-size: 13px;
+  }
+  .lm .core-name svg {
+    width: 13px;
+  }
+  .lm .core-action .lm-btn {
+    font-size: 12px;
+    padding: 5px 8px;
+    gap: 4px;
+  }
+  .lm .core-action .lm-btn svg {
+    display: none;
+  }
+  .lm .core-line .state {
+    gap: 4px;
+  }
+  .lm .core-line .state i {
+    width: 6px;
+    height: 6px;
+  }
+}
+@container (max-width:350px) {
+  .lm .core-line {
+    grid-template-columns: minmax(0, 1fr) 86px;
+    gap: 4px;
+  }
+  .lm button.core-toggle {
+    grid-template-columns: minmax(0, 1fr) 69px;
+  }
+  .lm .core-name,
+  .lm .core-line .state {
+    font-size: 11px;
+  }
+  .lm .core-action .lm-btn {
+    padding-inline: 5px;
+  }
+}
+
+.lm .engine-picker {
+  margin-top: 18px;
+}
+.lm .engine-picker label {
+  font-size: 13px;
+  font-weight: 500;
+}
+.lm .engine-picker .flex:first-child {
+  align-items: flex-end;
+  gap: 14px;
+}
+.lm .engine-picker select {
+  height: 38px;
+  font-size: 14px;
+}
+.lm .engine-picker .flex:first-child button {
+  height: 38px;
+}
+.lm .engine-picker .flex + .flex {
+  margin-top: 6px;
+}
+.lm .model-info {
+  margin-top: 16px;
+}
+.lm .advanced-settings > section {
+  padding: 15px 0;
+}
+.lm .advanced-settings > summary,
+.lm .model-info > summary {
+  font-size: 14px;
+}
+.lm .engine-picker select:disabled {
+  color: var(--dim);
 }

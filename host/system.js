@@ -267,7 +267,7 @@ const browse = async (requested, directoriesOnly = false, basalt = false) => {
     } else if (
       !directoriesOnly &&
       entry.isFile() &&
-      (basalt ? /\.basalt$/i.test(entry.name) : isModelFile(entry.name))
+      ((basalt && /\.basalt$/i.test(entry.name)) || (basalt !== true && isModelFile(entry.name)))
     ) {
       let size = 0
       try {

@@ -6,16 +6,16 @@
         modelsDir: 'local-models'
         # 本地服务分配的端口起点，占用时向上递增
         portStart: 8200
-        # llama-server 可执行文件（必填）。
+        # Windows x64 可在「引擎」页直接下载安装。以下两项可选，指定本机版路径。
         # Windows 示例：'C:\llama.cpp\llama-server.exe'
         # macOS / Linux 示例：'/usr/local/bin/llama-server'
-        # llama-server 可执行文件。留空则自动查找：
+        # 本机版查找顺序
         #   1. 配置里的 serverExe  2. 环境变量 LLAMA_SERVER
         #   3. <模型目录>/bin/llama-server  4. PATH
         serverExe: ''
         # 可选的 tandem-server 可执行文件，用于部分 MoE 模型
         tandemExe: ''
-        # 可选，独立内核安装目录。默认在模型下载目录的 .dsh-engines 下。
+        # 可选，独立引擎安装目录。默认在模型下载目录的 .dsh-engines 下。
         engineDir: ''
         # 后端偏好：auto 由 llama-server 自行选择（CUDA / Vulkan / ROCm / Metal）；
         # cpu 强制 0 层卸载，没有受支持加速器时的唯一可用模式。

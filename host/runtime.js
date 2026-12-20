@@ -327,7 +327,7 @@ export function createRuntime(
     const { id, port } = model
     if (closed) throw Error('插件已卸载')
     const binary = exe(model.launch.engine)
-    if (!binary) throw Error('找不到 llama-server，请检查 serverExe')
+    if (!binary) throw Error('请先在「引擎」页下载安装对应的推理引擎')
     if (await probePort(port)) throw Error('端口 ' + port + ' 被占用')
     if (closed || cfg.cancelSignal?.aborted) throw Error('启动已取消')
     const args = buildArgv(model, model.launch, port)
@@ -456,6 +456,7 @@ export function createRuntime(
   }
   return {
     exe,
+    buildArgv,
     failures,
     snapshot,
     updateTiming,

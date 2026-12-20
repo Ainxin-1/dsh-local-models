@@ -2,15 +2,16 @@
 window.__ModuleLoader__.load({id:"@ainxin/dsh-local-models",
 meta:()=>({stylesheets:{"ui/model-menu.css":{text:()=>"/* Settings labels include both the provider name and the underlying ID.\n   Hide only this plugin's cards, keeping their routes in the chat picker. */\nul > li:has(> div > span > button[aria-label*='本地模型 (local-m-']) {\n  display: none;\n}\n\n/* DSH renders one section per endpoint. Keep the first matching heading\n   after search, and retain the native selection and keyboard handling. */\n[role='menu'] > [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_'])\n  + [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_']) {\n  margin-top: 0;\n}\n[role='menu'] > [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_'])\n  + [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_'])\n  > [data-menu-group-heading] {\n  display: none;\n}\n"}}}),
 factory(require){
-const css=".lm {\n  --ink: var(--dsw-alias-label-primary, light-dark(#1e2535, #e8ecf5));\n  --dim: var(--dsw-alias-label-caption, light-dark(#687185, #a4adbf));\n  --edge: color-mix(in srgb, currentColor 13%, transparent);\n  --soft: color-mix(in srgb, currentColor 4%, transparent);\n  --blue: light-dark(#325bda, #98b4ff);\n  --pale: color-mix(in srgb, var(--blue) 8%, transparent);\n  color-scheme: light dark;\n  color: var(--ink);\n  font:\n    14px/1.55 system-ui,\n    'Microsoft YaHei',\n    sans-serif;\n  height: 100%;\n  max-height: 100vh;\n  overflow: auto;\n  container-type: inline-size;\n  overflow-wrap: anywhere;\n}\n.lm * {\n  box-sizing: border-box;\n}\n.lm main {\n  max-width: 1100px;\n  margin: auto;\n  padding: 30px clamp(16px, 4cqw, 46px) 64px;\n}\n.lm h1,\n.lm h2,\n.lm h3,\n.lm p {\n  margin: 0;\n}\n.lm h1 {\n  font-size: 24px;\n  letter-spacing: -0.5px;\n}\n.lm h2 {\n  font-size: 20px;\n  margin: 12px 0 3px;\n  line-height: 1.35;\n}\n.lm h3 {\n  font-size: 15px;\n  margin: 8px 0;\n}\n.lm p {\n  margin: 12px 0;\n  color: var(--dim);\n}\n.lm b,\n.lm h3,\n.lm strong {\n  font-weight: 600;\n}\n.lm small {\n  display: block;\n  color: var(--dim);\n  font-size: 12px;\n  line-height: 1.6;\n  font-weight: 400;\n}\n.lm code,\n.lm pre {\n  font:\n    12px/1.65 Consolas,\n    monospace;\n}\n.lm pre {\n  background: #151c2c;\n  color: #dee9fc;\n  white-space: pre-wrap;\n  max-height: 280px;\n  overflow: auto;\n  border-radius: 9px;\n  padding: 14px;\n}\n.lm .flex,\n.lm .alert,\n.lm .toggle,\n.lm .lm-btn,\n.lm .state,\n.lm .tabs {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  min-width: 0;\n}\n.lm .grow {\n  flex: 1;\n  min-width: 0;\n}\n.lm svg {\n  flex: none;\n}\n.lm button,\n.lm input,\n.lm select {\n  appearance: auto;\n  font: inherit;\n  color: inherit;\n  text-align: left;\n  border-radius: 8px;\n  border: 1px solid var(--edge);\n  background: transparent;\n  padding: 8px 11px;\n  min-width: 0;\n  cursor: pointer;\n  box-shadow: none;\n}\n.lm input,\n.lm select {\n  width: 100%;\n  cursor: auto;\n}\n.lm select {\n  cursor: pointer;\n}\n.lm option {\n  background: Canvas;\n  color: CanvasText;\n}\n.lm .lm-btn {\n  justify-content: center;\n  flex: none;\n  font-weight: 500;\n  padding: 7px 12px;\n  font-size: 13px;\n  line-height: 20px;\n  transition: background 0.15s;\n}\n.lm button:hover:not(:disabled) {\n  background: var(--soft);\n}\n.lm button:disabled {\n  opacity: 0.52;\n  cursor: default;\n}\n.lm :focus-visible {\n  outline: 2px solid var(--blue);\n  outline-offset: 2px;\n}\n.lm .primary {\n  background: #365ee4;\n  color: #fff;\n  border-color: transparent;\n  padding-inline: 16px;\n}\n.lm .primary:hover:not(:disabled) {\n  background: #284ac5;\n}\n.lm .plain,\n.lm .link {\n  padding: 4px 6px;\n  border: 0;\n  font-size: 13px;\n  color: var(--dim);\n}\n.lm .link {\n  color: var(--blue);\n}\n.lm .danger {\n  color: light-dark(#be413c, #ff958e);\n}\n.lm .tabs {\n  margin: 14px 0 18px;\n  border-bottom: 1px solid var(--edge);\n  gap: 26px;\n}\n.lm .tabs button {\n  border-radius: 0;\n  border: none;\n  border-bottom: 2px solid transparent;\n  color: var(--dim);\n  font-size: 14px;\n  padding: 10px 1px;\n}\n.lm .tabs [aria-pressed='true'] {\n  border-bottom-color: var(--blue);\n  color: var(--blue);\n  font-weight: 600;\n}\n.lm .hardware {\n  display: grid;\n  align-items: center;\n  grid-template-columns: 1fr minmax(420px, 52%);\n  gap: 12px;\n  font-size: 13px;\n  background: var(--soft);\n  padding: 13px 16px;\n  border-radius: 10px;\n  margin-bottom: 22px;\n  font-variant-numeric: tabular-nums;\n}\n.lm .hardware svg,\n.lm .model svg {\n  color: var(--blue);\n}\n.lm .device svg {\n  flex: none;\n}\n.lm .usage {\n  display: grid;\n  grid-template-columns: 4em 10em minmax(48px, 1fr) 7em;\n  align-items: center;\n  gap: 12px;\n  white-space: nowrap;\n}\n.lm .usage + .usage {\n  margin-top: 6px;\n}\n.lm .usage b,\n.lm .usage small {\n  text-align: right;\n}\n.lm .usage .unavailable {\n  grid-column: 2 / -1;\n}\n.lm .usage meter {\n  width: 100%;\n  height: 12px;\n  min-width: 0;\n}\n.lm .usage meter::-webkit-meter-optimum-value {\n  background: var(--blue);\n}\n.lm .ram meter::-webkit-meter-optimum-value {\n  background: #38ab99;\n}\n.lm .workspace {\n  display: grid;\n  grid-template-columns: minmax(200px, 30%) minmax(0, 1fr);\n  gap: 24px;\n}\n.lm aside > .flex {\n  margin-bottom: 6px;\n}\n.lm .model {\n  display: block;\n  width: 100%;\n  padding: 14px;\n  margin-bottom: 10px;\n  border-radius: 12px;\n}\n.lm .model[aria-pressed='true'] {\n  border-color: color-mix(in srgb, var(--blue) 60%, transparent);\n  background: var(--pale);\n}\n.lm .model strong {\n  display: block;\n  font-size: 15px;\n  margin: 9px 0 6px;\n}\n.lm .model .flex,\n.lm .state {\n  font-size: 12px;\n  color: var(--dim);\n}\n.lm .state {\n  gap: 6px;\n  white-space: nowrap;\n}\n.lm .state i {\n  background: currentColor;\n  width: 7px;\n  height: 7px;\n  border-radius: 100%;\n}\n.lm .ready {\n  color: light-dark(#128360, #50d8ab);\n}\n.lm .loading,\n.lm .stopping {\n  color: var(--blue);\n}\n.lm .panel {\n  border: 1px solid var(--edge);\n  border-radius: 15px;\n  min-width: 0;\n}\n.lm section {\n  padding: 18px 22px;\n}\n.lm section + section {\n  border-top: 1px solid var(--edge);\n}\n.lm .facts,\n.lm .fields {\n  display: grid;\n  grid-template-columns: repeat(4, 1fr);\n  gap: 12px;\n  margin-top: 22px;\n}\n.lm .facts b {\n  font-size: 15px;\n  line-height: 2;\n  font-variant-numeric: tabular-nums;\n}\n.lm .fields {\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  margin: 10px 0 16px;\n  font-size: 13px;\n}\n.lm label select,\n.lm label input {\n  margin-top: 7px;\n}\n.lm .estimate,\n.lm .endpoint {\n  background: var(--soft);\n  border-radius: 9px;\n  padding: 12px 14px;\n  font-size: 12px;\n}\n.lm .endpoint {\n  margin-top: 12px;\n  padding-block: 6px;\n}\n.lm .toggle {\n  width: 100%;\n  padding: 11px 0;\n  border: 0;\n  gap: 14px;\n}\n.lm .toggle + .toggle,\n.lm .item,\n.lm .job {\n  border-top: 1px solid var(--edge);\n  border-radius: 0;\n}\n.lm .toggle > span {\n  width: 34px;\n  flex: none;\n  height: 20px;\n  background: color-mix(in srgb, currentColor 26%, transparent);\n  border-radius: 20px;\n  padding: 3px;\n}\n.lm .toggle > span:after {\n  display: block;\n  content: '';\n  background: white;\n  border-radius: 50%;\n  height: 14px;\n  width: 14px;\n  transition: transform 0.16s;\n}\n.lm .toggle[aria-checked='true'] > span {\n  background: #365ee4;\n}\n.lm .toggle[aria-checked='true'] > span:after {\n  transform: translateX(14px);\n}\n.lm .alert {\n  font-size: 13px;\n  background: var(--pale);\n  padding: 10px 12px;\n  border-radius: 9px;\n  margin: 12px 0;\n  color: var(--blue);\n}\n.lm .warn {\n  background: #dc911717;\n  color: light-dark(#96570b, #ffd184);\n}\n.lm .save {\n  position: sticky;\n  bottom: 12px;\n  display: flex;\n  justify-content: flex-end;\n  padding-top: 10px;\n}\n.lm summary {\n  cursor: pointer;\n}\n.lm .bottom {\n  margin: 14px 0;\n  flex-wrap: wrap;\n}\n.lm .bottom:last-child {\n  margin-bottom: 0;\n}\n.lm .empty {\n  padding: 10% 10px;\n  text-align: center;\n}\n.lm .empty button {\n  margin: 20px auto;\n}\n.lm .empty svg {\n  width: 32px;\n  height: 32px;\n  color: var(--blue);\n}\n.lm .empty button svg {\n  width: 16px;\n  height: 16px;\n  color: inherit;\n}\n.lm .item,\n.lm .job {\n  width: 100%;\n  padding: 14px 5px;\n  border-width: 1px 0 0;\n}\n.lm .item {\n  white-space: normal;\n}\n.lm form,\n.lm .panel input {\n  margin: 12px 0;\n}\n.lm .search select {\n  width: auto;\n}\n.lm .search input {\n  flex: 1;\n}\n.lm .download-location {\n  padding-block: 14px;\n}\n.lm .download-location svg {\n  color: var(--blue);\n}\n.lm .download-location small {\n  overflow-wrap: anywhere;\n}\n.lm .dir-picker form input {\n  flex: 1;\n  margin: 0;\n}\n.lm .dir-actions {\n  flex-wrap: wrap;\n  margin-top: 10px;\n}\n.lm .folders {\n  max-height: 220px;\n  overflow: auto;\n  margin: 8px 0 12px;\n  border-block: 1px solid var(--edge);\n  padding: 6px 0;\n}\n.lm .folders button {\n  width: 100%;\n  justify-content: start;\n  padding: 8px;\n  color: var(--ink);\n}\n.lm .dir-picker [role='alert'] {\n  color: light-dark(#96570b, #ffd184);\n}\n.lm progress {\n  width: 100%;\n  accent-color: var(--blue);\n}\n@container (max-width:850px) {\n  .lm .hardware {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n@container (max-width:720px) {\n  .lm .workspace {\n    grid-template-columns: minmax(0, 1fr);\n    gap: 12px;\n  }\n  .lm aside {\n    max-height: 240px;\n    overflow: auto;\n  }\n  .lm .model {\n    padding: 10px 12px;\n  }\n  .lm .model strong {\n    margin: 3px 0;\n  }\n\n  .lm section {\n    padding: 14px;\n  }\n}\n@container (max-width:480px) {\n  .lm main {\n    padding: 14px 10px 48px;\n  }\n  .lm .facts {\n    grid-template-columns: repeat(2, 1fr);\n  }\n  .lm .hardware {\n    padding: 12px;\n  }\n  .lm .usage {\n    grid-template-columns: auto minmax(36px, 1fr) auto;\n    gap: 8px;\n    font-size: 12px;\n  }\n  .lm .usage meter {\n    grid-row: 1;\n    grid-column: 2;\n  }\n  .lm .usage small:not(.unavailable) {\n    display: none;\n  }\n  .lm .search {\n    flex-wrap: wrap;\n  }\n  .lm .search input {\n    flex-basis: 100%;\n  }\n  .lm .fields {\n    grid-template-columns: 1fr;\n  }\n  .lm .alert {\n    flex-wrap: wrap;\n  }\n}\n\n.lm .perf {\n  border-radius: 12px;\n  padding: 14px 16px;\n  margin: 10px 0 16px;\n  border: 1px solid var(--edge);\n  background: linear-gradient(105deg, var(--pale), transparent);\n  font-size: 13px;\n}\n.lm .perf .flex,\n.lm .engines .flex {\n  flex-wrap: wrap;\n}\n.lm .perf details,\n.lm .expert {\n  margin-top: 12px;\n}\n.lm .perf summary {\n  color: var(--blue);\n  font-size: 13px;\n}\n.lm .perf progress {\n  margin-top: 12px;\n  width: 100%;\n  accent-color: var(--blue);\n}\n.lm .speed-grid {\n  display: grid;\n  grid-template-columns: repeat(4, minmax(0, 1fr));\n  gap: 6px;\n  margin: 10px 0;\n  font-variant-numeric: tabular-nums;\n}\n.lm .speed-grid b {\n  font-size: 16px;\n  letter-spacing: -0.2px;\n}\n.lm .speed-grid div:nth-child(2) b {\n  color: var(--blue);\n}\n.lm .score {\n  padding: 12px 0 4px;\n  margin-top: 10px;\n  border-top: 1px solid var(--edge);\n}\n.lm .engines .score .grow {\n  min-width: 110px;\n}\n.lm .perf-mode {\n  font-size: 13px;\n  display: block;\n}\n.lm .expert {\n  font-size: 13px;\n}\n.lm .engines .fields input {\n  margin: 7px 0 0;\n}\n@container (max-width:900px) {\n  .lm .speed-grid {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n}\n@container (max-width:430px) {\n  .lm .tabs {\n    gap: 14px;\n  }\n  .lm .tabs button {\n    padding-inline: 2px;\n  }\n  .lm .perf {\n    padding: 12px;\n  }\n}\n\n.lm .core-list h3 {\n  margin: 0;\n}\n.lm .core-list small,\n.lm .core-list summary {\n  overflow-wrap: anywhere;\n}\n.lm .core-list .score {\n  padding: 16px 0 6px;\n  margin-top: 14px;\n}\n.lm .core-list .state {\n  font-size: 12px;\n}\n.lm .core-list details {\n  margin-top: 10px;\n  font-size: 13px;\n}\n.lm .core-list summary {\n  color: var(--blue);\n}\n.lm .core-row label {\n  display: block;\n  margin: 12px 0;\n}\n.lm .core-row select {\n  max-width: 100%;\n  display: block;\n  margin-top: 6px;\n  width: 100%;\n}\n.lm .core-row .flex input {\n  width: 12em;\n  min-width: 0;\n}\n.lm .core-files {\n  max-height: 200px;\n  overflow: auto;\n}\n.lm .core-files .plain {\n  display: flex;\n  white-space: normal;\n  overflow-wrap: anywhere;\n  text-align: left;\n}\n.lm .perf .flex .grow {\n  overflow-wrap: anywhere;\n  min-width: 0;\n}\n"
+const css=".lm {\n  --ink: var(--dsw-alias-label-primary, light-dark(#1e2535, #e8ecf5));\n  --dim: var(--dsw-alias-label-caption, light-dark(#687185, #a4adbf));\n  --edge: color-mix(in srgb, currentColor 13%, transparent);\n  --soft: color-mix(in srgb, currentColor 4%, transparent);\n  --blue: light-dark(#325bda, #98b4ff);\n  --pale: color-mix(in srgb, var(--blue) 8%, transparent);\n  color-scheme: light dark;\n  color: var(--ink);\n  font:\n    14px/1.55 system-ui,\n    'Microsoft YaHei',\n    sans-serif;\n  height: 100%;\n  max-height: 100vh;\n  overflow: auto;\n  container-type: inline-size;\n  overflow-wrap: anywhere;\n}\n.lm * {\n  box-sizing: border-box;\n}\n.lm main {\n  max-width: 1100px;\n  margin: auto;\n  padding: 30px clamp(16px, 4cqw, 46px) 64px;\n}\n.lm h1,\n.lm h2,\n.lm h3,\n.lm p {\n  margin: 0;\n}\n.lm h1 {\n  font-size: 24px;\n  letter-spacing: -0.5px;\n}\n.lm h2 {\n  font-size: 20px;\n  margin: 12px 0 3px;\n  line-height: 1.35;\n}\n.lm h3 {\n  font-size: 15px;\n  margin: 8px 0;\n}\n.lm p {\n  margin: 12px 0;\n  color: var(--dim);\n}\n.lm b,\n.lm h3,\n.lm strong {\n  font-weight: 600;\n}\n.lm small {\n  display: block;\n  color: var(--dim);\n  font-size: 12px;\n  line-height: 1.6;\n  font-weight: 400;\n}\n.lm code,\n.lm pre {\n  font:\n    12px/1.65 Consolas,\n    monospace;\n}\n.lm pre {\n  background: #151c2c;\n  color: #dee9fc;\n  white-space: pre-wrap;\n  max-height: 280px;\n  overflow: auto;\n  border-radius: 9px;\n  padding: 14px;\n}\n.lm .flex,\n.lm .alert,\n.lm .toggle,\n.lm .lm-btn,\n.lm .state,\n.lm .tabs {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  min-width: 0;\n}\n.lm .grow {\n  flex: 1;\n  min-width: 0;\n}\n.lm svg {\n  flex: none;\n}\n.lm button,\n.lm input,\n.lm select {\n  appearance: auto;\n  font: inherit;\n  color: inherit;\n  text-align: left;\n  border-radius: 8px;\n  border: 1px solid var(--edge);\n  background: transparent;\n  padding: 8px 11px;\n  min-width: 0;\n  cursor: pointer;\n  box-shadow: none;\n}\n.lm input,\n.lm select {\n  width: 100%;\n  cursor: auto;\n}\n.lm select {\n  cursor: pointer;\n}\n.lm option {\n  background: Canvas;\n  color: CanvasText;\n}\n.lm .lm-btn {\n  justify-content: center;\n  flex: none;\n  font-weight: 500;\n  padding: 7px 12px;\n  font-size: 13px;\n  line-height: 20px;\n  transition: background 0.15s;\n}\n.lm button:hover:not(:disabled) {\n  background: var(--soft);\n}\n.lm button:disabled {\n  opacity: 0.52;\n  cursor: default;\n}\n.lm :focus-visible {\n  outline: 2px solid var(--blue);\n  outline-offset: 2px;\n}\n.lm .primary {\n  background: #365ee4;\n  color: #fff;\n  border-color: transparent;\n  padding-inline: 16px;\n}\n.lm .primary:hover:not(:disabled) {\n  background: #284ac5;\n}\n.lm .plain,\n.lm .link {\n  padding: 4px 6px;\n  border: 0;\n  font-size: 13px;\n  color: var(--dim);\n}\n.lm .link {\n  color: var(--blue);\n}\n.lm .danger {\n  color: light-dark(#be413c, #ff958e);\n}\n.lm .tabs {\n  margin: 14px 0 18px;\n  border-bottom: 1px solid var(--edge);\n  gap: 26px;\n}\n.lm .tabs button {\n  border-radius: 0;\n  border: none;\n  border-bottom: 2px solid transparent;\n  color: var(--dim);\n  font-size: 14px;\n  padding: 10px 1px;\n}\n.lm .tabs [aria-pressed='true'] {\n  border-bottom-color: var(--blue);\n  color: var(--blue);\n  font-weight: 600;\n}\n.lm .hardware {\n  display: grid;\n  align-items: center;\n  grid-template-columns: 1fr minmax(420px, 52%);\n  gap: 12px;\n  font-size: 13px;\n  background: var(--soft);\n  padding: 13px 16px;\n  border-radius: 10px;\n  margin-bottom: 22px;\n  font-variant-numeric: tabular-nums;\n}\n.lm .hardware svg,\n.lm .model svg {\n  color: var(--blue);\n}\n.lm .device svg {\n  flex: none;\n}\n.lm .usage {\n  display: grid;\n  grid-template-columns: 4em 10em minmax(48px, 1fr) 7em;\n  align-items: center;\n  gap: 12px;\n  white-space: nowrap;\n}\n.lm .usage + .usage {\n  margin-top: 6px;\n}\n.lm .usage b,\n.lm .usage small {\n  text-align: right;\n}\n.lm .usage .unavailable {\n  grid-column: 2 / -1;\n}\n.lm .usage meter {\n  width: 100%;\n  height: 12px;\n  min-width: 0;\n}\n.lm .usage meter::-webkit-meter-optimum-value {\n  background: var(--blue);\n}\n.lm .ram meter::-webkit-meter-optimum-value {\n  background: #38ab99;\n}\n.lm .workspace {\n  display: grid;\n  grid-template-columns: minmax(200px, 30%) minmax(0, 1fr);\n  gap: 24px;\n}\n.lm aside > .flex {\n  margin-bottom: 6px;\n}\n.lm .model {\n  display: block;\n  width: 100%;\n  padding: 14px;\n  margin-bottom: 10px;\n  border-radius: 12px;\n}\n.lm .model[aria-pressed='true'] {\n  border-color: color-mix(in srgb, var(--blue) 60%, transparent);\n  background: var(--pale);\n}\n.lm .model strong {\n  display: block;\n  font-size: 15px;\n  margin: 9px 0 6px;\n}\n.lm .model .flex,\n.lm .state {\n  font-size: 12px;\n  color: var(--dim);\n}\n.lm .state {\n  gap: 6px;\n  white-space: nowrap;\n}\n.lm .state i {\n  background: currentColor;\n  width: 7px;\n  height: 7px;\n  border-radius: 100%;\n}\n.lm .ready {\n  color: light-dark(#128360, #50d8ab);\n}\n.lm .loading,\n.lm .stopping {\n  color: var(--blue);\n}\n.lm .panel {\n  border: 1px solid var(--edge);\n  border-radius: 15px;\n  min-width: 0;\n}\n.lm section {\n  padding: 18px 22px;\n}\n.lm section + section {\n  border-top: 1px solid var(--edge);\n}\n.lm .facts,\n.lm .fields {\n  display: grid;\n  grid-template-columns: repeat(4, 1fr);\n  gap: 12px;\n  margin-top: 22px;\n}\n.lm .facts b {\n  font-size: 15px;\n  line-height: 2;\n  font-variant-numeric: tabular-nums;\n}\n.lm .fields {\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  margin: 10px 0 16px;\n  font-size: 13px;\n}\n.lm label select,\n.lm label input {\n  margin-top: 7px;\n}\n.lm .estimate,\n.lm .endpoint {\n  background: var(--soft);\n  border-radius: 9px;\n  padding: 12px 14px;\n  font-size: 12px;\n}\n.lm .endpoint {\n  margin-top: 12px;\n  padding-block: 6px;\n}\n.lm .toggle {\n  width: 100%;\n  padding: 11px 0;\n  border: 0;\n  gap: 14px;\n}\n.lm .toggle + .toggle,\n.lm .item,\n.lm .job {\n  border-top: 1px solid var(--edge);\n  border-radius: 0;\n}\n.lm .toggle > span {\n  width: 34px;\n  flex: none;\n  height: 20px;\n  background: color-mix(in srgb, currentColor 26%, transparent);\n  border-radius: 20px;\n  padding: 3px;\n}\n.lm .toggle > span:after {\n  display: block;\n  content: '';\n  background: white;\n  border-radius: 50%;\n  height: 14px;\n  width: 14px;\n  transition: transform 0.16s;\n}\n.lm .toggle[aria-checked='true'] > span {\n  background: #365ee4;\n}\n.lm .toggle[aria-checked='true'] > span:after {\n  transform: translateX(14px);\n}\n.lm .alert {\n  font-size: 13px;\n  background: var(--pale);\n  padding: 10px 12px;\n  border-radius: 9px;\n  margin: 12px 0;\n  color: var(--blue);\n}\n.lm .warn {\n  background: #dc911717;\n  color: light-dark(#96570b, #ffd184);\n}\n.lm .save {\n  position: sticky;\n  bottom: 12px;\n  display: flex;\n  justify-content: flex-end;\n  padding-top: 10px;\n}\n.lm summary {\n  cursor: pointer;\n}\n.lm .bottom {\n  margin: 14px 0;\n  flex-wrap: wrap;\n}\n.lm .bottom:last-child {\n  margin-bottom: 0;\n}\n.lm .empty {\n  padding: 10% 10px;\n  text-align: center;\n}\n.lm .empty button {\n  margin: 20px auto;\n}\n.lm .empty svg {\n  width: 32px;\n  height: 32px;\n  color: var(--blue);\n}\n.lm .empty button svg {\n  width: 16px;\n  height: 16px;\n  color: inherit;\n}\n.lm .item,\n.lm .job {\n  width: 100%;\n  padding: 14px 5px;\n  border-width: 1px 0 0;\n}\n.lm .item {\n  white-space: normal;\n}\n.lm form,\n.lm .panel input {\n  margin: 12px 0;\n}\n.lm .search select {\n  width: auto;\n}\n.lm .search input {\n  flex: 1;\n}\n.lm .download-location {\n  padding-block: 14px;\n}\n.lm .download-location svg {\n  color: var(--blue);\n}\n.lm .download-location small {\n  overflow-wrap: anywhere;\n}\n.lm .dir-picker form input {\n  flex: 1;\n  margin: 0;\n}\n.lm .dir-actions {\n  flex-wrap: wrap;\n  margin-top: 10px;\n}\n.lm .folders {\n  max-height: 220px;\n  overflow: auto;\n  margin: 8px 0 12px;\n  border-block: 1px solid var(--edge);\n  padding: 6px 0;\n}\n.lm .folders button {\n  width: 100%;\n  justify-content: start;\n  padding: 8px;\n  color: var(--ink);\n}\n.lm .dir-picker [role='alert'] {\n  color: light-dark(#96570b, #ffd184);\n}\n.lm progress {\n  width: 100%;\n  accent-color: var(--blue);\n}\n@container (max-width:850px) {\n  .lm .hardware {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n@container (max-width:720px) {\n  .lm .workspace {\n    grid-template-columns: minmax(0, 1fr);\n    gap: 12px;\n  }\n  .lm aside {\n    max-height: 240px;\n    overflow: auto;\n  }\n  .lm .model {\n    padding: 10px 12px;\n  }\n  .lm .model strong {\n    margin: 3px 0;\n  }\n\n  .lm section {\n    padding: 14px;\n  }\n}\n@container (max-width:480px) {\n  .lm main {\n    padding: 14px 10px 48px;\n  }\n  .lm .facts {\n    grid-template-columns: repeat(2, 1fr);\n  }\n  .lm .hardware {\n    padding: 12px;\n  }\n  .lm .usage {\n    grid-template-columns: auto minmax(36px, 1fr) auto;\n    gap: 8px;\n    font-size: 12px;\n  }\n  .lm .usage meter {\n    grid-row: 1;\n    grid-column: 2;\n  }\n  .lm .usage small:not(.unavailable) {\n    display: none;\n  }\n  .lm .search {\n    flex-wrap: wrap;\n  }\n  .lm .search input {\n    flex-basis: 100%;\n  }\n  .lm .fields {\n    grid-template-columns: 1fr;\n  }\n  .lm .alert {\n    flex-wrap: wrap;\n  }\n}\n\n.lm .perf {\n  border-radius: 12px;\n  padding: 14px 16px;\n  margin: 10px 0 16px;\n  border: 1px solid var(--edge);\n  background: linear-gradient(105deg, var(--pale), transparent);\n  font-size: 13px;\n}\n.lm .perf .flex,\n.lm .engines .flex {\n  flex-wrap: wrap;\n}\n.lm .perf details,\n.lm .expert {\n  margin-top: 12px;\n}\n.lm .perf summary {\n  color: var(--blue);\n  font-size: 13px;\n}\n.lm .perf progress {\n  margin-top: 12px;\n  width: 100%;\n  accent-color: var(--blue);\n}\n.lm .speed-grid {\n  display: grid;\n  grid-template-columns: repeat(4, minmax(0, 1fr));\n  gap: 6px;\n  margin: 10px 0;\n  font-variant-numeric: tabular-nums;\n}\n.lm .speed-grid b {\n  font-size: 16px;\n  letter-spacing: -0.2px;\n}\n.lm .speed-grid div:nth-child(2) b {\n  color: var(--blue);\n}\n.lm .score {\n  padding: 12px 0 4px;\n  margin-top: 10px;\n  border-top: 1px solid var(--edge);\n}\n.lm .engines .score .grow {\n  min-width: 110px;\n}\n.lm .perf-mode {\n  font-size: 13px;\n  display: block;\n}\n.lm .expert {\n  font-size: 13px;\n}\n.lm .engines .fields input {\n  margin: 7px 0 0;\n}\n@container (max-width:900px) {\n  .lm .speed-grid {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n}\n@container (max-width:430px) {\n  .lm .tabs {\n    gap: 14px;\n  }\n  .lm .tabs button {\n    padding-inline: 2px;\n  }\n  .lm .perf {\n    padding: 12px;\n  }\n}\n\n.lm .core-list {\n  padding-block: 14px 6px;\n}\n.lm .core-list h3 {\n  margin: 0;\n}\n.lm .core-list .core-head {\n  margin-bottom: 10px;\n}\n.lm .core-head .lm-btn,\n.lm .core-action .lm-btn {\n  padding: 5px 10px;\n  font-size: 13px;\n  gap: 6px;\n}\n.lm .core-note {\n  margin-bottom: 8px;\n}\n.lm .core-row {\n  border-top: 1px solid var(--edge);\n}\n.lm .core-line {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 120px;\n  align-items: center;\n  gap: 12px;\n  min-height: 49px;\n}\n.lm button.core-toggle {\n  display: grid;\n  grid-template-columns: minmax(134px, 0.8fr) minmax(110px, 1.5fr) 98px;\n  align-items: center;\n  gap: 12px;\n  min-height: 44px;\n  padding: 5px 4px;\n  border: 0;\n}\n.lm button.core-toggle[aria-expanded='true'] {\n  color: var(--blue);\n}\n.lm .core-name {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  white-space: nowrap;\n}\n.lm .core-name svg {\n  color: var(--dim);\n  transition: transform 0.15s;\n}\n.lm .core-toggle[aria-expanded='true'] svg {\n  transform: rotate(90deg);\n  color: var(--blue);\n}\n.lm .core-hint {\n  color: var(--dim);\n  font-size: 13px;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  overflow: hidden;\n}\n.lm .core-action {\n  display: flex;\n  justify-content: flex-end;\n}\n.lm .core-action .lm-btn {\n  white-space: nowrap;\n}\n.lm .core-detail {\n  background: var(--soft);\n  margin: 0 0 10px;\n  border-radius: 9px;\n  padding: 11px 14px;\n  overflow-wrap: anywhere;\n}\n.lm .core-detail small + small,\n.lm .engine-footer small {\n  margin-top: 4px;\n}\n.lm .core-detail .flex:not(:empty) {\n  margin-top: 10px;\n}\n.lm .core-detail .flex:empty {\n  display: none;\n}\n.lm .core-list .core-issue {\n  color: light-dark(#965400, #f8bd71);\n}\n.lm .core-progress {\n  padding: 0 4px 10px;\n}\n.lm .core-progress progress {\n  display: block;\n  width: 100%;\n  accent-color: var(--blue);\n  height: 7px;\n  margin-top: 5px;\n}\n.lm .engine-footer {\n  border-top: 1px solid var(--edge);\n  padding: 10px 0 6px;\n  font-size: 12px;\n  color: var(--dim);\n  overflow-wrap: anywhere;\n}\n.lm .engines .manual-connect {\n  padding-block: 12px;\n  font-size: 13px;\n}\n.lm .perf .flex .grow {\n  overflow-wrap: anywhere;\n  min-width: 0;\n}\n@container (max-width:640px) {\n  .lm .core-hint {\n    display: none;\n  }\n  .lm .core-line {\n    grid-template-columns: minmax(0, 1fr) 104px;\n    gap: 6px;\n    min-height: 46px;\n  }\n  .lm button.core-toggle {\n    grid-template-columns: minmax(0, 1fr) 78px;\n    gap: 4px;\n    padding-inline: 0;\n  }\n  .lm .core-name {\n    gap: 4px;\n    font-size: 13px;\n  }\n  .lm .core-name svg {\n    width: 13px;\n  }\n  .lm .core-action .lm-btn {\n    font-size: 12px;\n    padding: 5px 8px;\n    gap: 4px;\n  }\n  .lm .core-action .lm-btn svg {\n    display: none;\n  }\n  .lm .core-line .state {\n    gap: 4px;\n  }\n  .lm .core-line .state i {\n    width: 6px;\n    height: 6px;\n  }\n}\n@container (max-width:350px) {\n  .lm .core-line {\n    grid-template-columns: minmax(0, 1fr) 86px;\n    gap: 4px;\n  }\n  .lm button.core-toggle {\n    grid-template-columns: minmax(0, 1fr) 69px;\n  }\n  .lm .core-name,\n  .lm .core-line .state {\n    font-size: 11px;\n  }\n  .lm .core-action .lm-btn {\n    padding-inline: 5px;\n  }\n}\n\n.lm .engine-picker {\n  margin-top: 18px;\n}\n.lm .engine-picker label {\n  font-size: 13px;\n  font-weight: 500;\n}\n.lm .engine-picker .flex:first-child {\n  align-items: flex-end;\n  gap: 14px;\n}\n.lm .engine-picker select {\n  height: 38px;\n  font-size: 14px;\n}\n.lm .engine-picker .flex:first-child button {\n  height: 38px;\n}\n.lm .engine-picker .flex + .flex {\n  margin-top: 6px;\n}\n.lm .model-info {\n  margin-top: 16px;\n}\n.lm .advanced-settings > section {\n  padding: 15px 0;\n}\n.lm .advanced-settings > summary,\n.lm .model-info > summary {\n  font-size: 14px;\n}\n.lm .engine-picker select:disabled {\n  color: var(--dim);\n}\n"
 const React = require("react");
 const { useState, useEffect, useRef } = React;
 const PANEL_ID = "local-models";
 const sizes = (n) => n > 0 ? n >= 2 ** 30 ? (n / 2 ** 30).toFixed(2) + " GiB" : Math.round(n / 2 ** 20) + " MiB" : "—";
 const k = (n) => n ? +(n / 1024).toFixed(2) + "K" : "—";
-const title = (m) => m.name.replace(/\.gguf$/i, "").replace(/-\d{5}-of-\d{5}$/, "").replace(/-mtp$/i, "").replace(/[-_](?:P?T?Q|IQ|BF|F)\d[\w.]*$/i, "").replace(/[-_]+/g, " ");
+const title = (m) => m.name.replace(/\.(gguf|basalt)$/i, "").replace(/-\d{5}-of-\d{5}$/, "").replace(/-mtp$/i, "").replace(/[-_](?:P?T?Q|IQ|BF|F)\d[\w.]*$/i, "").replace(/[-_]+/g, " ");
 const file = (p) => p?.split(/[\\/]/).pop();
 const paths = {
+  chevron: "M9 5l7 7-7 7",
   plus: "M12 5v14M5 12h14",
   start: "M7 4l13 8-13 8Z",
   stop: "M5 5h14v14H5z",
@@ -50,7 +51,7 @@ function Btn({ icon, kind = "", children, ...props }) {
 async function call(op, args = {}, signal) {
   try {
     const timeout = AbortSignal.timeout(
-      ["benchmark", "installCore"].includes(op) ? 36e5 : ["snapshot", "logs"].includes(op) ? 2e4 : 6e5
+      ["start", "benchmark", "installCore", "convertCore", "compareCore"].includes(op) ? 36e5 : ["snapshot", "logs"].includes(op) ? 2e4 : 6e5
     );
     const r = await fetch("/local-models/api", {
       method: "POST",
@@ -166,27 +167,108 @@ function contextSuffix(n, plan, live, previewing = false) {
 function State({ live }) {
   return /* @__PURE__ */ React.createElement("span", { className: "state " + (live?.phase || "") }, /* @__PURE__ */ React.createElement("i", null), { loading: "加载中", ready: "运行中", stopping: "停止中" }[live?.phase] || "已停止");
 }
-function Action({ s, m }) {
-  const current = s.data.running[0], live = current?.id === m.id ? current : null;
+function engineFor(d, m) {
+  const info = d.modelEngines?.[m.id];
+  const selected = info?.selected ?? m.launch?.engine ?? "llama";
+  const options = info?.options ?? [
+    {
+      id: selected,
+      name: engineName(selected),
+      available: !!d.serverExe,
+      window: m.launch?.contextSize
+    }
+  ];
+  const choice = options.find((o) => o.id === selected);
+  const core = d.coreSession?.id === m.id ? d.coreSession : null;
+  const live = core ? {
+    ...core,
+    phase: core.ready ? "ready" : "loading",
+    endpoint: "http://127.0.0.1:" + core.port + "/v1"
+  } : d.running.find((x) => x.id === m.id);
+  return {
+    selected,
+    options,
+    choice,
+    core,
+    live,
+    managed: !!m.preferredCore || !!core,
+    copy: d.coreInfo?.items.find((i) => i.id === "ninfer")?.copies?.[m.id]
+  };
+}
+function EnginePicker({ s, m }) {
+  const d = s.data;
+  const { selected, choice, options, core, live, managed, copy } = engineFor(d, m);
+  const converting = selected === "ninfer" && !copy?.ready;
+  const busy = !!(s.busy || d.benchmark || d.coreInfo?.task);
+  const current = d.coreSession || d.running[0];
+  const needStop = !!(!live && current && (managed || d.coreSession));
   const cancel = live?.phase === "loading";
-  return /* @__PURE__ */ React.createElement(
+  async function start() {
+    if (live) return s.act(core ? "stopCore" : "stop", { id: m.id }, "模型已停止");
+    if (current && !confirm("将停止当前模型并启动 " + title(m) + "，继续吗？")) return;
+    if (converting && !confirm(
+      "首次使用 NInfer 需要生成文本副本，约占 " + sizes(copy?.size || m.sizeBytes) + "。保留原模型，转换完成后自动启动。继续吗？"
+    ))
+      return;
+    await s.act(
+      "start",
+      { id: m.id, engine: selected, prepare: converting },
+      "已启动，可在对话中选择这个模型"
+    );
+  }
+  return /* @__PURE__ */ React.createElement("div", { className: "engine-picker" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("label", { className: "grow" }, "推理引擎", /* @__PURE__ */ React.createElement(
+    "select",
+    {
+      "aria-label": "推理引擎",
+      value: selected,
+      disabled: !!live || busy || m.missing,
+      onChange: async (e) => {
+        const engine = e.target.value;
+        const r = await s.act("setEngine", { id: m.id, engine });
+        if (r?.ok) s.updateForm(m.id, {}, false);
+      }
+    },
+    options.map((o) => /* @__PURE__ */ React.createElement("option", { key: o.id, value: o.id, disabled: !o.available }, o.name, o.available ? "" : " · " + o.reason))
+  )), !live && !choice?.available ? /* @__PURE__ */ React.createElement(Btn, { kind: "primary", icon: "down", onClick: () => s.go("engines") }, "去安装") : /* @__PURE__ */ React.createElement(
     Btn,
     {
       kind: live ? "" : "primary",
       icon: live ? "stop" : "start",
-      disabled: !cancel && (!!s.busy || !!s.data.coreSession || !live && (m.missing || !s.data.serverExeFound || !!s.data.benchmark)),
-      onClick: () => {
-        if (current && !live && !window.confirm("将停止当前运行的模型并启动 " + title(m) + "，继续吗？"))
-          return;
-        s.act(
-          live ? "stop" : "start",
-          { id: m.id },
-          live ? "已停止" : "已启动，可在对话模型菜单中选择"
-        );
-      }
+      disabled: !cancel && (busy || needStop || !live && m.missing),
+      onClick: start
     },
-    cancel ? "取消加载" : live ? "停止" : current ? "切换并启动" : "启动模型"
-  );
+    cancel ? "取消启动" : live ? "停止模型" : current ? "切换并启动" : "启动模型"
+  )), /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("small", { className: "grow" }, needStop ? "请先停止正在运行的模型" : live ? (core?.stage || "") + (core ? " · " + core.source + " · " : "") + k(core?.contextSize || choice?.window) + " 上下文" : !choice?.available ? "请选择可用引擎或前往安装" : converting ? "首次启动会生成约 " + sizes(copy?.size || m.sizeBytes) + " 的文本副本" : "上下文 " + k(choice.window) + (managed ? " · 仅文本" : m.launch?.mmproj ? " · 支持图片" : "")), !live && choice?.available && /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: () => s.go("engines") }, "管理引擎")));
+}
+function ManagedSettings({ s, m }) {
+  const d = s.data;
+  const { selected, choice, core, copy } = engineFor(d, m);
+  const task = d.coreInfo?.task;
+  return /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "高级设置"), /* @__PURE__ */ React.createElement("label", null, "上下文窗口", /* @__PURE__ */ React.createElement(
+    "select",
+    {
+      value: m.coreWindows?.[selected] ?? "auto",
+      disabled: !!(s.busy || core || task),
+      onChange: (e) => s.act("setCoreWindow", {
+        id: m.id,
+        core: selected,
+        contextSize: e.target.value === "auto" ? null : Number(e.target.value)
+      })
+    },
+    /* @__PURE__ */ React.createElement("option", { value: "auto" }, "自动"),
+    [2, 4, 8, 16, 32, 64, 128].filter((n) => !m.contextTrain || n * 1024 <= m.contextTrain).map((n) => /* @__PURE__ */ React.createElement("option", { key: n, value: n * 1024 }, n, "K"))
+  )), selected === "ninfer" && copy?.ready && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, "文本副本"), /* @__PURE__ */ React.createElement("code", null, copy.file), !core && /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      disabled: !!(s.busy || task || d.running.length || d.coreSession || !choice?.available),
+      onClick: () => s.act(
+        "compareCore",
+        { modelId: m.id, contextSize: choice.window },
+        "本次已使用通过实测的最快引擎"
+      )
+    },
+    "对比并启动最快"
+  )), core?.ready && /* @__PURE__ */ React.createElement(Btn, { disabled: !!s.busy, onClick: () => s.act("testCore", {}, "测速完成") }, "测速"), core?.comparison?.map((r) => /* @__PURE__ */ React.createElement("small", { key: r.core }, r.name, " · ", r.error || r.tps.toFixed(1) + " 词元/秒")), core?.measurement && /* @__PURE__ */ React.createElement(Measurements, { row: core.measurement })));
 }
 const perfModes = {
   manual: "手动 / 专家",
@@ -271,101 +353,104 @@ function Expert({ s, m, v, plan, change }) {
       }
     },
     /* @__PURE__ */ React.createElement("summary", null, "专家参数"),
-    /* @__PURE__ */ React.createElement("div", { className: "fields" }, /* @__PURE__ */ React.createElement("label", null, "推理引擎", /* @__PURE__ */ React.createElement(
-      "select",
-      {
-        value: v.engine,
-        disabled: !!s.busy,
-        onChange: (e2) => change({ engine: e2.target.value })
-      },
-      /* @__PURE__ */ React.createElement("option", { value: "auto" }, "自动"),
-      /* @__PURE__ */ React.createElement("option", { value: "llama", disabled: !s.data.serverExe }, "llama.cpp"),
-      /* @__PURE__ */ React.createElement("option", { value: "tandem", disabled: !plan.tandemOK || !s.data.tandemExe }, "tandem.cpp", !s.data.tandemExe ? " · 未安装" : !plan.tandemOK ? " · 不适用" : "")
-    )), pick("threads", "CPU 线程", [0, 2, 4, 6, 8, 12, 16, 24, 32]), pick("batch", "单会话批大小", [0, 128, 256, 512, 1024, 2048]), plan.hasDraftHead && v.speculative && pick("drafts", "每步草稿数", [1, 2, 3, 4]), plan.hasDraftHead && v.speculative && (help?.window || v.draftWindow > 0) && pick("draftWindow", "草稿窗口", [0, 4096, 8192, 16384, 32768])),
+    /* @__PURE__ */ React.createElement("div", { className: "fields" }, pick("threads", "CPU 线程", [0, 2, 4, 6, 8, 12, 16, 24, 32]), pick("batch", "单会话批大小", [0, 128, 256, 512, 1024, 2048]), plan.hasDraftHead && v.speculative && pick("drafts", "每步草稿数", [1, 2, 3, 4]), plan.hasDraftHead && v.speculative && (help?.window || v.draftWindow > 0) && pick("draftWindow", "草稿窗口", [0, 4096, 8192, 16384, 32768])),
     /* @__PURE__ */ React.createElement("small", null, "默认沿用引擎配置。指定批大小时使用单会话，微批上限 128。", help?.pq ? "当前引擎支持 PQ2_0M。" : "")
   );
 }
-function NativeFile({ path, setPath, start }) {
-  const [listing, set] = useState(null);
-  async function browse(path2) {
-    const r = await call("browse", { path: path2, basalt: true });
-    set(r);
-  }
-  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("label", null, "Basalt 模型文件", /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement(
-    "input",
-    {
-      className: "grow",
-      placeholder: "选择 .basalt 文件",
-      value: path,
-      onChange: (e) => setPath(e.target.value.replaceAll('"', ""))
-    }
-  ), /* @__PURE__ */ React.createElement(Btn, { icon: "folder", onClick: () => listing ? set(null) : browse(start || "") }, listing ? "收起" : "浏览"))), listing && /* @__PURE__ */ React.createElement("div", { className: "core-files" }, /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: () => browse("") }, "此电脑"), listing.path && /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: () => browse(listing.parent || "") }, "上一级"), /* @__PURE__ */ React.createElement("small", null, listing.error || listing.path), listing.entries?.map((f) => /* @__PURE__ */ React.createElement(
-    Btn,
-    {
-      key: f.path,
-      icon: f.kind === "dir" ? "folder" : "cube",
-      kind: "plain",
-      onClick: () => f.kind === "dir" ? browse(f.path) : (setPath(f.path), set(null))
-    },
-    f.name
-  )), !listing.entries?.length && listing.ok && /* @__PURE__ */ React.createElement("small", null, "未找到 .basalt 文件")));
-}
-function CoreRow({ s, item, pending }) {
+const coreHints = {
+  llama: "通用 GGUF · 推荐",
+  tandem: "部分大型 MoE 模型",
+  strata: "Qwen3.6 35B、Ornith",
+  poly: "多架构 GGUF",
+  basalt: "Ada 显卡 · .basalt",
+  ninfer: "Bonsai 27B · 纯文本"
+};
+function CoreRow({ s, item, pending, caps, open, toggle }) {
   const { data: d } = s;
-  const [path, setPath] = useState("");
-  const [selected, choose] = useState("");
-  const [windowK, resize] = useState(8);
   const id = item.id;
   const info = d.coreInfo;
   const task = info.task?.id === id ? info.task : null;
-  const locked = !!(s.busy || pending || info.checking || info.task || d.coreSession || d.benchmark);
-  const basalt = id === "basalt";
-  const choices = d.models.filter((m) => item.choices.includes(m.id));
-  const model = choices.find((m) => m.id === selected) || choices[0];
-  const label = !item.ready ? item.current ? "修复" : "安装" : item.update ? "更新" : "";
+  const locked = !!(s.busy || info.task || d.coreSession || d.benchmark);
+  const inUse = !!d.running.length || !!d.stale?.length;
+  const updating = locked || pending || info.checking || inUse;
+  const native = item.native, available = item.ready || item.usingOriginal;
+  const engine = caps?.[id];
+  const ninfer = id === "ninfer";
+  const label = !item.ready ? item.current ? "修复" : item.usingOriginal ? "下载并切换" : "下载安装" : item.update ? "更新" : "";
   const active = d.coreSession?.core === id;
-  const status = !item.ready ? item.current ? "文件不完整" : "未安装" : item.update ? "有更新" : item.latest ? "已是最新" : "已安装";
+  const status = item.usingOriginal ? "使用本机版" : !item.ready ? item.current ? "文件不完整" : "未安装" : item.update ? "有更新" : item.latest ? "已是最新" : "已安装";
   function install() {
-    const extra = id === "strata" ? "" : "另含服务代码、独立 Python 及依赖" + (item.extra ? "和 CUDA 运行库" : "") + "。";
+    const extra = native ? "已包含所需依赖。安装成功后自动使用下载版。" + (item.original ? "原文件会保留，可随时切回。" : "") : id === "strata" ? "" : ninfer ? "另含转换器、分词器及独立 Python 依赖，请预留 8 GiB。" : "另含服务代码、独立 Python 及依赖" + (item.extra ? "和 CUDA 运行库" : "") + "。";
     if (!confirm(
-      label + " " + item.name + " " + item.latest + "？\n将从官方仓库下载并执行命令行自检，内核包 " + sizes(item.size) + "。" + extra + "\n安装位置 " + info.root + "\n不下载模型，不启动桌面或浏览器。"
+      label + " " + item.name + " " + item.latest + "？\n优先通过国内镜像下载，校验后执行命令行自检。引擎包 " + sizes(item.size) + "。" + extra + "\n安装位置 " + info.root + "\n不下载模型，不启动桌面或浏览器。"
     ))
       return;
-    s.act("installCore", { core: id, key: item.key }, item.name + " 已" + label);
+    s.act(
+      "installCore",
+      { core: id, key: item.key },
+      item.name + " 已启用，请在「已安装」中选择模型"
+    );
   }
-  return /* @__PURE__ */ React.createElement("div", { className: "score core-row" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("div", { className: "grow" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("b", null, item.name), /* @__PURE__ */ React.createElement("span", { className: "state " + (item.ready ? "ready" : "") }, /* @__PURE__ */ React.createElement("i", null), active ? d.coreSession.stage : status)), /* @__PURE__ */ React.createElement("small", null, item.current || item.latest || item.repo, item.update ? " → " + item.latest : "", item.latest && label ? " · 内核包 " + sizes(item.size) : "")), !task && label && /* @__PURE__ */ React.createElement(
+  const match = d.models.some(
+    (m) => d.modelEngines?.[m.id]?.options.some((o) => o.id === id && o.available)
+  );
+  const running = active || d.running.some((r) => d.models.find((m) => m.id === r.id)?.launch?.engine === id);
+  const issue = item.blocked || item.error;
+  const stage = active ? d.coreSession.stage : running ? "运行中" : task ? "处理中" : item.blocked ? "不支持" : item.error && !item.latest && !available && !item.current ? "检查失败" : status;
+  const features = engine?.available && [engine.mtp && "MTP", engine.window && "独立草稿窗口", engine.pq && "PQ2_0M"].filter(Boolean).join(" · ");
+  const summaryId = "engine-info-" + id;
+  return /* @__PURE__ */ React.createElement("div", { className: "core-row" }, /* @__PURE__ */ React.createElement("div", { className: "core-line" }, /* @__PURE__ */ React.createElement(
+    "button",
+    {
+      type: "button",
+      className: "core-toggle",
+      "aria-expanded": open,
+      "aria-controls": summaryId,
+      onClick: toggle,
+      title: issue || "查看版本和适用模型"
+    },
+    /* @__PURE__ */ React.createElement("span", { className: "core-name" }, /* @__PURE__ */ React.createElement(Icon, { name: "chevron" }), /* @__PURE__ */ React.createElement("b", null, item.name)),
+    /* @__PURE__ */ React.createElement("span", { className: "core-hint" }, coreHints[id] || item.models),
+    /* @__PURE__ */ React.createElement(
+      "span",
+      {
+        className: "state " + (task ? "loading" : running ? "ready" : item.blocked || item.error && !item.latest && !available ? "core-issue" : available ? "ready" : "")
+      },
+      /* @__PURE__ */ React.createElement("i", null),
+      stage
+    )
+  ), /* @__PURE__ */ React.createElement("div", { className: "core-action" }, task ? /* @__PURE__ */ React.createElement(Btn, { onClick: () => call("cancelCore") }, "取消") : label && !item.blocked ? /* @__PURE__ */ React.createElement(
     Btn,
     {
       icon: "down",
       kind: "primary",
-      disabled: locked || !item.latest || !!item.blocked || !info.root,
+      disabled: updating || !item.latest || !info.root,
       onClick: install
     },
     label
+  ) : available && match && !item.blocked ? /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: () => s.go("library") }, "去选模型") : /* @__PURE__ */ React.createElement(Btn, { kind: "plain", "aria-expanded": open, "aria-controls": summaryId, onClick: toggle }, open ? "收起" : "详情"))), task && /* @__PURE__ */ React.createElement("div", { className: "core-progress", role: "status" }, /* @__PURE__ */ React.createElement("small", null, task.stage, task.done ? " · " + sizes(task.done) + (task.total ? " / " + sizes(task.total) : "") : ""), /* @__PURE__ */ React.createElement("progress", { max: task.total || 1, value: task.total ? task.done : void 0 })), /* @__PURE__ */ React.createElement("div", { id: summaryId, className: "core-detail", hidden: !open }, item.blocked && /* @__PURE__ */ React.createElement("small", { className: "core-issue" }, item.blocked), item.error && item.error !== item.blocked && /* @__PURE__ */ React.createElement("small", { className: "core-issue" }, item.error), /* @__PURE__ */ React.createElement("small", null, item.models), /* @__PURE__ */ React.createElement("small", null, item.repo, features ? " · " + features : ""), item.current && /* @__PURE__ */ React.createElement("small", null, "下载版　", item.current), item.latest && label && /* @__PURE__ */ React.createElement("small", null, "可下载　", item.latest, " · ", sizes(item.size)), item.original && /* @__PURE__ */ React.createElement("small", null, "本机版　", item.original), item.dir && /* @__PURE__ */ React.createElement("small", null, "安装位置　", item.dir), /* @__PURE__ */ React.createElement("div", { className: "flex" }, available && !match && !item.blocked && /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: () => s.go("add") }, "添加模型"), item.original && item.ready && /* @__PURE__ */ React.createElement(
+    Btn,
+    {
+      disabled: updating,
+      onClick: () => s.act(
+        "switchNative",
+        { core: id, external: !item.usingOriginal },
+        item.usingOriginal ? "已使用下载版" : "已恢复本机版"
+      )
+    },
+    item.usingOriginal ? "使用下载版" : "切回本机版"
   ), item.previous && /* @__PURE__ */ React.createElement(
     Btn,
     {
-      disabled: locked,
+      disabled: updating,
       title: item.previous,
       onClick: () => confirm("切换到 " + item.previous + "？") && s.act("rollbackCore", { core: id }, "已切换版本")
     },
     "回退"
-  )), /* @__PURE__ */ React.createElement("small", null, item.models), item.blocked && /* @__PURE__ */ React.createElement("small", null, item.blocked), item.error && /* @__PURE__ */ React.createElement("small", { role: "alert" }, item.error), task && /* @__PURE__ */ React.createElement("div", { className: "perf" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("div", { className: "grow" }, task.stage, task.done ? " · " + sizes(task.done) + (task.total ? " / " + sizes(task.total) : "") : ""), /* @__PURE__ */ React.createElement(Btn, { onClick: () => call("cancelCore") }, "取消")), /* @__PURE__ */ React.createElement("progress", { max: task.total || 1, value: task.total ? task.done : void 0 })), item.ready && !active && !item.blocked && (!basalt && !choices.length ? /* @__PURE__ */ React.createElement("small", null, "已安装的模型中暂无匹配项") : /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "启动模型"), basalt ? /* @__PURE__ */ React.createElement(NativeFile, { start: d.downloadDir, path, setPath }) : /* @__PURE__ */ React.createElement("label", null, "本地 GGUF", /* @__PURE__ */ React.createElement("select", { value: model?.id, onChange: (e) => choose(e.target.value) }, choices.map((m) => /* @__PURE__ */ React.createElement("option", { key: m.id, value: m.id }, m.name)))), /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("label", { className: "grow" }, "上下文", /* @__PURE__ */ React.createElement("select", { value: windowK, onChange: (e) => resize(Number(e.target.value)) }, [2, 4, 8, 16, 32, 64, 128].map((n) => /* @__PURE__ */ React.createElement("option", { key: n, value: n }, n, "K")))), /* @__PURE__ */ React.createElement(
-    Btn,
-    {
-      kind: "primary",
-      icon: "start",
-      disabled: locked || !!d.running.length || (basalt ? !path : !model),
-      onClick: () => s.act(
-        "startCore",
-        { core: id, path, modelId: model?.id, contextSize: windowK * 1024 },
-        "对话自检通过，已接入模型菜单"
-      )
-    },
-    "启动"
-  )), /* @__PURE__ */ React.createElement("small", null, d.running.length ? "请先停止已运行的模型" : "本机文本服务 · 启动时发送一条固定短消息验证对话"))), item.dir && /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "安装位置"), /* @__PURE__ */ React.createElement("small", null, item.dir), /* @__PURE__ */ React.createElement("small", null, item.repo)));
+  ))));
 }
-function CoreList({ s }) {
+function CoreList({ s, caps }) {
+  const [expanded, expand] = useState(null);
   const [pending, wait] = useState(false);
   const info = s.data.coreInfo;
   async function check(force) {
@@ -379,8 +464,8 @@ function CoreList({ s }) {
     if (info && !info.error && !info.task) check(false);
   }, []);
   if (info?.error) return /* @__PURE__ */ React.createElement("section", { role: "alert" }, info.error);
-  if (!info) return /* @__PURE__ */ React.createElement("section", null, "请重新启动 Harness 加载内核管理功能。");
-  return /* @__PURE__ */ React.createElement("section", { className: "core-list" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("h3", { className: "grow" }, "推理内核"), /* @__PURE__ */ React.createElement(
+  if (!info) return /* @__PURE__ */ React.createElement("section", null, "请重新启动 Harness 加载引擎管理功能。");
+  return /* @__PURE__ */ React.createElement("section", { className: "core-list" }, /* @__PURE__ */ React.createElement("div", { className: "flex core-head" }, /* @__PURE__ */ React.createElement("h3", { className: "grow" }, "推理引擎"), /* @__PURE__ */ React.createElement(
     Btn,
     {
       icon: "refresh",
@@ -388,19 +473,36 @@ function CoreList({ s }) {
       onClick: () => check(true)
     },
     pending || info.checking ? "检查中…" : "检查更新"
-  )), /* @__PURE__ */ React.createElement("small", null, "Windows x64 · NVIDIA　只运行后台服务，直接在 Harness 中对话。"), info.items.map((item) => /* @__PURE__ */ React.createElement(CoreRow, { key: item.id, s, item, pending })), /* @__PURE__ */ React.createElement("div", { className: "score" }, /* @__PURE__ */ React.createElement("small", null, info.root ? "安装目录　" + info.root : "请先在模型市场设置本机下载目录"), info.at > 0 && /* @__PURE__ */ React.createElement("small", null, "上次检查　", new Date(info.at).toLocaleString())));
+  )), (s.data.running.length > 0 || s.data.stale?.length > 0 || s.data.coreSession || s.data.benchmark) && /* @__PURE__ */ React.createElement("small", { className: "core-note" }, "请先停止模型或跑分，再安装或切换引擎。"), info.items.map((item) => /* @__PURE__ */ React.createElement(
+    CoreRow,
+    {
+      key: item.id,
+      s,
+      item,
+      pending,
+      caps,
+      open: expanded === item.id,
+      toggle: () => expand((old) => old === item.id ? null : item.id)
+    }
+  )), /* @__PURE__ */ React.createElement("details", { className: "engine-footer" }, /* @__PURE__ */ React.createElement("summary", null, "国内镜像优先 · 自动切换", !pending && !info.checking && info.items.some((i) => i.error) && /* @__PURE__ */ React.createElement("span", { className: "core-issue" }, "　部分版本检查失败，点引擎名查看")), /* @__PURE__ */ React.createElement("small", null, "检查更新和下载都会自动换源，最后尝试官方源。新版本需核对官方校验信息。部分依赖来自 PyPI 和 Hugging Face。"), /* @__PURE__ */ React.createElement("small", null, info.root ? "安装目录　" + info.root : "请先在模型市场设置本机下载目录"), info.at > 0 && /* @__PURE__ */ React.createElement("small", null, "上次检查　", new Date(info.at).toLocaleString())));
 }
 function CoreSession({ s }) {
   const m = s.data.coreSession;
   if (!m) return null;
-  return /* @__PURE__ */ React.createElement("div", { className: "perf" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("div", { className: "grow" }, /* @__PURE__ */ React.createElement("b", null, m.source, " · ", m.stage), /* @__PURE__ */ React.createElement("small", null, m.name, " · ", k(m.contextSize))), m.ready && /* @__PURE__ */ React.createElement(Btn, { disabled: !!s.busy, onClick: () => s.act("testCore", {}, "测速完成") }, "测速"), /* @__PURE__ */ React.createElement(Btn, { icon: "stop", onClick: () => s.act("stopCore", {}, "已停止内核") }, m.ready ? "停止" : "取消启动")), m.measurement && /* @__PURE__ */ React.createElement(Measurements, { row: m.measurement }));
+  return /* @__PURE__ */ React.createElement("div", { className: "perf" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("div", { className: "grow" }, /* @__PURE__ */ React.createElement("b", null, m.source, " · ", m.stage), /* @__PURE__ */ React.createElement("small", null, m.name, " · ", k(m.contextSize))), m.ready && /* @__PURE__ */ React.createElement(Btn, { disabled: !!s.busy, onClick: () => s.act("testCore", {}, "测速完成") }, "测速"), /* @__PURE__ */ React.createElement(Btn, { icon: "stop", onClick: () => s.act("stopCore", {}, "已停止引擎") }, m.ready ? "停止" : "取消启动")), m.comparison?.map((r) => /* @__PURE__ */ React.createElement("small", { key: r.core }, r.name, " ·", " ", r.error || r.tps.toFixed(1) + " 词元/秒 · 首字 " + Math.round(r.firstMs) + " ms")), m.measurement && /* @__PURE__ */ React.createElement(Measurements, { row: m.measurement }));
 }
 function Connections({ s }) {
   const { data: d } = s;
   const [source, setSource] = useState("Strata"), [port, setPort] = useState("8080"), [id, setId] = useState(""), [ids, setIds] = useState([]), [context, setContext] = useState(""), [caps, show] = useState(null), [error, fail] = useState(""), [loading, wait] = useState(false);
   useEffect(() => {
-    call("engines").then(show);
-  }, []);
+    let active = true;
+    call("engines").then((r) => {
+      if (active) show(r);
+    });
+    return () => {
+      active = false;
+    };
+  }, [d.serverExe, d.tandemExe]);
   async function find() {
     wait(true);
     fail("");
@@ -412,10 +514,7 @@ function Connections({ s }) {
     setIds(r.ids);
     setId(r.ids[0]);
   }
-  return /* @__PURE__ */ React.createElement("div", { className: "panel engines" }, /* @__PURE__ */ React.createElement(CoreList, { s }), /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("h3", null, "本地运行库"), ["llama", "tandem"].map((name) => {
-    const engine = caps?.[name];
-    return /* @__PURE__ */ React.createElement("div", { key: name, className: "score" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("b", { className: "grow" }, engineName(name)), /* @__PURE__ */ React.createElement("span", { className: "state " + (engine?.available ? "ready" : "") }, /* @__PURE__ */ React.createElement("i", null), !caps ? "检测中" : engine?.available ? "已找到" : "未找到")), /* @__PURE__ */ React.createElement("small", null, engine?.path || (name === "tandem" ? "为支持的 MoE 模型配置 tandemExe 或 TANDEM_SERVER" : "配置 serverExe 或 LLAMA_SERVER")), engine?.available && /* @__PURE__ */ React.createElement("small", null, [engine.mtp && "MTP", engine.window && "独立草稿窗口", engine.pq && "PQ2_0M"].filter(Boolean).join(" · ") || "未检测到扩展参数"));
-  })), /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "高级 · 手动接入其他本机服务"), /* @__PURE__ */ React.createElement("small", null, "仅接入已加载模型、只监听 127.0.0.1 的 OpenAI 兼容服务。插件不传递密钥， 请保留对外服务的认证。断开连接不会停止外部程序。"), /* @__PURE__ */ React.createElement("div", { className: "fields" }, /* @__PURE__ */ React.createElement("label", null, "引擎名称", /* @__PURE__ */ React.createElement("select", { value: source, disabled: loading, onChange: (e) => setSource(e.target.value) }, d.sources?.map((n) => /* @__PURE__ */ React.createElement("option", { key: n }, n)))), /* @__PURE__ */ React.createElement("label", null, "本机端口", /* @__PURE__ */ React.createElement(
+  return /* @__PURE__ */ React.createElement("div", { className: "panel engines" }, /* @__PURE__ */ React.createElement(CoreList, { s, caps }), /* @__PURE__ */ React.createElement("section", { className: "manual-connect" }, /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "高级 · 手动接入其他本机服务"), /* @__PURE__ */ React.createElement("small", null, "仅接入已加载模型、只监听 127.0.0.1 的 OpenAI 兼容服务。插件不传递密钥， 请保留对外服务的认证。断开连接不会停止外部程序。"), /* @__PURE__ */ React.createElement("div", { className: "fields" }, /* @__PURE__ */ React.createElement("label", null, "引擎名称", /* @__PURE__ */ React.createElement("select", { value: source, disabled: loading, onChange: (e) => setSource(e.target.value) }, d.sources?.map((n) => /* @__PURE__ */ React.createElement("option", { key: n }, n)))), /* @__PURE__ */ React.createElement("label", null, "本机端口", /* @__PURE__ */ React.createElement(
     "input",
     {
       value: port,
@@ -653,7 +752,7 @@ function Settings({ s, m, live }) {
 }
 function Details({ s, m }) {
   const { data: d } = s;
-  const id = m.id, live = d.running.find((x) => x.id === id), p = m.launch || {};
+  const id = m.id, { live, core, managed } = engineFor(d, m), p = m.launch || {};
   const [log, setLog] = useState(null), [label, setLabel] = useState(m.archLabel || "");
   async function logs() {
     const r = await call("logs", { id });
@@ -665,12 +764,12 @@ function Details({ s, m }) {
     if (regenerateKey && !confirm("旧密钥会失效，确定重置？")) return;
     s.act("setLan", { id, enable, regenerateKey }, enable ? "已启用局域网访问" : "局域网访问已关闭");
   };
-  return /* @__PURE__ */ React.createElement("div", { className: "panel" }, /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement(State, { live }), /* @__PURE__ */ React.createElement("small", { className: "grow" }, live?.readyAt ? "启动用时 " + ((live.readyAt - live.since) / 1e3).toFixed(1) + " 秒" : ""), /* @__PURE__ */ React.createElement(Action, { s, m })), /* @__PURE__ */ React.createElement("h2", null, title(m)), /* @__PURE__ */ React.createElement("small", { className: "path", title: m.path }, m.name), /* @__PURE__ */ React.createElement("div", { className: "facts" }, [
+  return /* @__PURE__ */ React.createElement("div", { className: "panel" }, /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement(State, { live }), /* @__PURE__ */ React.createElement("small", { className: "grow" }, live?.readyAt ? "启动用时 " + ((live.readyAt - live.since) / 1e3).toFixed(1) + " 秒" : "")), /* @__PURE__ */ React.createElement("h2", null, title(m)), /* @__PURE__ */ React.createElement(EnginePicker, { s, m }), /* @__PURE__ */ React.createElement("details", { className: "model-info" }, /* @__PURE__ */ React.createElement("summary", null, "模型信息"), /* @__PURE__ */ React.createElement("small", { className: "path", title: m.path }, m.name), /* @__PURE__ */ React.createElement("div", { className: "facts" }, [
     ["文件大小", sizes(m.sizeBytes)],
     ["原生上下文", k(m.contextTrain)],
-    ["GPU 层数", p.hybrid ? "自动" : p.gpuLayers ?? "—"],
-    ["端口", m.port]
-  ].map(([a, b]) => /* @__PURE__ */ React.createElement("div", { key: a }, /* @__PURE__ */ React.createElement("small", null, a), /* @__PURE__ */ React.createElement("b", null, b)))), live?.phase === "ready" && /* @__PURE__ */ React.createElement("div", { className: "flex endpoint" }, /* @__PURE__ */ React.createElement("code", { className: "grow" }, live.endpoint), /* @__PURE__ */ React.createElement(Copy, { value: live.endpoint })), (m.missing || d.launchFailures[id]) && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, m.missing ? "模型文件不存在，请检查路径。" : d.launchFailures[id], /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: logs }, "查看日志")), d.syncErrors[id] && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, d.syncErrors[id], /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: () => s.act("sync", { id }, "同步成功") }, "重新同步")), log !== null && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("b", { className: "grow" }, "最近日志"), /* @__PURE__ */ React.createElement(Btn, { icon: "refresh", title: "刷新日志", onClick: logs }), /* @__PURE__ */ React.createElement(Btn, { icon: "close", title: "关闭日志", onClick: () => setLog(null) })), /* @__PURE__ */ React.createElement(
+    ["GPU 层数", managed || p.hybrid ? "自动" : p.gpuLayers ?? "—"],
+    ["端口", core?.port ?? (managed ? "自动" : m.port)]
+  ].map(([a, b]) => /* @__PURE__ */ React.createElement("div", { key: a }, /* @__PURE__ */ React.createElement("small", null, a), /* @__PURE__ */ React.createElement("b", null, b)))), live?.phase === "ready" && /* @__PURE__ */ React.createElement("div", { className: "flex endpoint" }, /* @__PURE__ */ React.createElement("code", { className: "grow" }, live.endpoint), /* @__PURE__ */ React.createElement(Copy, { value: live.endpoint }))), (m.missing || !managed && d.launchFailures[id]) && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, m.missing ? "模型文件不存在，请检查路径。" : d.launchFailures[id], /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: logs }, "查看日志")), d.syncErrors[id] && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, d.syncErrors[id], /* @__PURE__ */ React.createElement(Btn, { kind: "link", onClick: () => s.act("sync", { id }, "同步成功") }, "重新同步")), log !== null && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("b", { className: "grow" }, "最近日志"), /* @__PURE__ */ React.createElement(Btn, { icon: "refresh", title: "刷新日志", onClick: logs }), /* @__PURE__ */ React.createElement(Btn, { icon: "close", title: "关闭日志", onClick: () => setLog(null) })), /* @__PURE__ */ React.createElement(
     "pre",
     {
       ref: (el) => {
@@ -678,7 +777,7 @@ function Details({ s, m }) {
       }
     },
     log
-  ))), /* @__PURE__ */ React.createElement(Settings, { s, m, live }), /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement(
+  ))), managed ? /* @__PURE__ */ React.createElement(ManagedSettings, { s, m }) : /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("details", { className: "advanced-settings" }, /* @__PURE__ */ React.createElement("summary", null, "高级设置"), /* @__PURE__ */ React.createElement(Settings, { s, m, live }), /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement(
     Toggle,
     {
       text: "局域网访问",
@@ -690,14 +789,14 @@ function Details({ s, m }) {
   ), m.lanAccess && /* @__PURE__ */ React.createElement(React.Fragment, null, d.lanAddresses.map((ip) => {
     const value = "http://" + ip + ":" + m.port + "/v1";
     return /* @__PURE__ */ React.createElement("div", { key: ip }, /* @__PURE__ */ React.createElement("code", null, value), /* @__PURE__ */ React.createElement(Copy, { value }));
-  }), /* @__PURE__ */ React.createElement(Btn, { onClick: () => lan(true, true) }, "重置密钥"))), /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "文件与服务"), /* @__PURE__ */ React.createElement("p", null, "模型路径"), /* @__PURE__ */ React.createElement("code", null, m.path), /* @__PURE__ */ React.createElement(Copy, { value: m.path }), /* @__PURE__ */ React.createElement("p", null, engineName(p.engine)), /* @__PURE__ */ React.createElement("code", null, (p.engine === "tandem" ? d.tandemExe : d.serverExe) || "未找到"), /* @__PURE__ */ React.createElement("p", null, "架构别名"), /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement(
+  }), /* @__PURE__ */ React.createElement(Btn, { onClick: () => lan(true, true) }, "重置密钥"))))), /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "文件与服务"), /* @__PURE__ */ React.createElement("p", null, "模型路径"), /* @__PURE__ */ React.createElement("code", null, m.path), /* @__PURE__ */ React.createElement(Copy, { value: m.path }), !managed && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, engineName(p.engine)), /* @__PURE__ */ React.createElement("code", null, (p.engine === "tandem" ? d.tandemExe : d.serverExe) || "未找到")), /* @__PURE__ */ React.createElement("p", null, "架构别名"), /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement(
     "input",
     {
       placeholder: m.architecture,
       value: label,
       onChange: (e) => setLabel(e.target.value)
     }
-  ), /* @__PURE__ */ React.createElement(Btn, { onClick: () => s.act("setArchLabel", { id, label }, "已保存") }, "保存"))), /* @__PURE__ */ React.createElement("div", { className: "flex bottom" }, /* @__PURE__ */ React.createElement(
+  ), /* @__PURE__ */ React.createElement(Btn, { onClick: () => s.act("setArchLabel", { id, label }, "已保存") }, "保存")), /* @__PURE__ */ React.createElement("div", { className: "flex bottom" }, !managed && /* @__PURE__ */ React.createElement(
     Btn,
     {
       icon: "log",
@@ -713,35 +812,38 @@ function Details({ s, m }) {
     {
       icon: "trash",
       kind: "plain danger",
-      disabled: !!s.busy,
+      disabled: !!s.busy || !!core,
       onClick: () => {
         if (confirm("从列表移除 " + title(m) + "？运行中的服务会停止，磁盘文件将保留。"))
           s.act("remove", { id }, "已从列表移除");
       }
     },
     "移除模型"
-  ))));
+  )))));
 }
 function Library({ s, active, choose, add }) {
   const [q, search] = useState("");
   const d = s.data;
-  const m = d.models.find((x) => x.id === active) || d.models.find((x) => x.id === (d.running[0]?.id || d.currentId)) || d.models[0];
+  const m = d.models.find((x) => x.id === active) || d.models.find((x) => x.id === (d.coreSession?.id || d.running[0]?.id || d.currentId)) || d.models[0];
   if (!m)
-    return /* @__PURE__ */ React.createElement("div", { className: "empty" }, /* @__PURE__ */ React.createElement(Icon, { name: "cube" }), /* @__PURE__ */ React.createElement("h2", null, "添加第一个本地模型"), /* @__PURE__ */ React.createElement("p", null, "选择已有的 GGUF 文件，或去模型市场下载。"), /* @__PURE__ */ React.createElement(Btn, { kind: "primary", icon: "folder", onClick: add }, "选择文件"));
-  return /* @__PURE__ */ React.createElement("div", { className: "workspace" }, /* @__PURE__ */ React.createElement("aside", null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("h3", { className: "grow" }, "模型库 · ", d.models.length), /* @__PURE__ */ React.createElement(Btn, { title: "刷新状态", kind: "plain", icon: "refresh", onClick: s.refresh })), d.models.length > 4 && /* @__PURE__ */ React.createElement("input", { placeholder: "筛选模型", value: q, onChange: (e) => search(e.target.value) }), d.models.filter((x) => x.name.toLowerCase().includes(q.toLowerCase())).map((x) => /* @__PURE__ */ React.createElement(
-    "button",
-    {
-      type: "button",
-      className: "model",
-      key: x.id,
-      "aria-pressed": m.id === x.id,
-      title: x.path,
-      onClick: () => choose(x.id)
-    },
-    /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement(Icon, { name: "cube" }), /* @__PURE__ */ React.createElement("span", { className: "grow" }, x.archLabel || x.architecture), x.missing ? "文件缺失" : /* @__PURE__ */ React.createElement(State, { live: d.running.find((r) => r.id === x.id) })),
-    /* @__PURE__ */ React.createElement("strong", null, title(x)),
-    /* @__PURE__ */ React.createElement("small", null, sizes(x.sizeBytes), " · ", x.contextSize == null ? "自动 " : "", k(x.launch?.contextSize), x.launch?.mmproj ? " · 视觉" : "", x.launch?.speculative ? " · MTP" : "")
-  ))), /* @__PURE__ */ React.createElement(Details, { key: m.id, s, m }));
+    return /* @__PURE__ */ React.createElement("div", { className: "empty" }, /* @__PURE__ */ React.createElement(Icon, { name: "cube" }), /* @__PURE__ */ React.createElement("h2", null, "添加第一个本地模型"), /* @__PURE__ */ React.createElement("p", null, "选择已有的 GGUF 或 .basalt 文件，或去模型市场下载。"), /* @__PURE__ */ React.createElement(Btn, { kind: "primary", icon: "folder", onClick: add }, "选择文件"));
+  return /* @__PURE__ */ React.createElement("div", { className: "workspace" }, /* @__PURE__ */ React.createElement("aside", null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("h3", { className: "grow" }, "模型库 · ", d.models.length), /* @__PURE__ */ React.createElement(Btn, { title: "刷新状态", kind: "plain", icon: "refresh", onClick: s.refresh })), d.models.length > 4 && /* @__PURE__ */ React.createElement("input", { placeholder: "筛选模型", value: q, onChange: (e) => search(e.target.value) }), d.models.filter((x) => x.name.toLowerCase().includes(q.toLowerCase())).map((x) => {
+    const { live, core, choice } = engineFor(d, x);
+    return /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        type: "button",
+        className: "model",
+        key: x.id,
+        "aria-pressed": m.id === x.id,
+        title: x.path,
+        onClick: () => choose(x.id)
+      },
+      /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement(Icon, { name: "cube" }), /* @__PURE__ */ React.createElement("span", { className: "grow" }, x.archLabel || x.architecture), x.missing ? "文件缺失" : /* @__PURE__ */ React.createElement(State, { live })),
+      /* @__PURE__ */ React.createElement("strong", null, title(x)),
+      /* @__PURE__ */ React.createElement("small", null, sizes(x.sizeBytes), " · ", core?.source || choice?.name, " ·", " ", k(core?.contextSize || choice?.window))
+    );
+  })), /* @__PURE__ */ React.createElement(Details, { key: m.id, s, m }));
 }
 function Importer({ s, done }) {
   const [dir, show] = useState(null), [path, set] = useState(""), [preview, info] = useState(null), [loading, wait] = useState(false), [error, fail] = useState("");
@@ -752,7 +854,7 @@ function Importer({ s, done }) {
     fail("");
     info(null);
     set(p);
-    const r = await call(inspect ? "inspect" : "browse", { path: p, attachProjector });
+    const r = await call(inspect ? "inspect" : "browse", { path: p, attachProjector, models: true });
     if (serial.current !== id) return;
     wait(false);
     if (!r.ok) fail(r.error);
@@ -764,14 +866,14 @@ function Importer({ s, done }) {
     open(p ? p.slice(0, p.lastIndexOf(file(p))) : "");
   }, []);
   const plan = preview?.plan;
-  return /* @__PURE__ */ React.createElement("div", { className: "panel" }, /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("h2", { className: "grow" }, "添加 GGUF 模型"), /* @__PURE__ */ React.createElement(Btn, { icon: "close", title: "取消添加", onClick: () => done() })), /* @__PURE__ */ React.createElement(
+  return /* @__PURE__ */ React.createElement("div", { className: "panel" }, /* @__PURE__ */ React.createElement("section", null, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("h2", { className: "grow" }, "添加本地模型"), /* @__PURE__ */ React.createElement(Btn, { icon: "close", title: "取消添加", onClick: () => done() })), /* @__PURE__ */ React.createElement(
     "form",
     {
       className: "flex",
       onSubmit: (e) => {
         e.preventDefault();
         const p = path.trim().replace(/^"|"$/g, "");
-        open(p, /\.gguf$/i.test(p));
+        open(p, /\.(gguf|basalt)$/i.test(p));
       }
     },
     /* @__PURE__ */ React.createElement(
@@ -789,7 +891,7 @@ function Importer({ s, done }) {
       }
     ),
     /* @__PURE__ */ React.createElement(Btn, { type: "submit", kind: "primary" }, "打开")
-  ), error && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, error), loading ? /* @__PURE__ */ React.createElement("p", null, "正在读取…") : preview ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("h3", null, file(path)), /* @__PURE__ */ React.createElement("p", null, preview.info.architecture, " · ", sizes(preview.info.sizeBytes), " ·", " ", preview.info.layerCount, " 层 · 原生 ", k(preview.info.contextTrain)), /* @__PURE__ */ React.createElement("p", null, "自动上下文 ", k(plan.contextSize), "　模型预计占用 ", sizes(plan.estimatedVramBytes)), plan.mmprojAvailable && /* @__PURE__ */ React.createElement(
+  ), error && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, error), loading ? /* @__PURE__ */ React.createElement("p", null, "正在读取…") : preview ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("h3", null, file(path)), preview.format === "basalt" ? /* @__PURE__ */ React.createElement("p", null, "Basalt-Ada · ", sizes(preview.info.sizeBytes)) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", null, preview.info.architecture, " · ", sizes(preview.info.sizeBytes), " ·", " ", preview.info.layerCount, " 层 · 原生 ", k(preview.info.contextTrain)), /* @__PURE__ */ React.createElement("p", null, "自动上下文 ", k(plan.contextSize), "　模型预计占用 ", sizes(plan.estimatedVramBytes)), plan.mmprojAvailable && /* @__PURE__ */ React.createElement(
     Toggle,
     {
       text: "视觉输入",
@@ -797,7 +899,7 @@ function Importer({ s, done }) {
       checked: !!plan.mmproj,
       onChange: (x) => open(path, true, x)
     }
-  ), [...plan.warnings, ...preview.companions.problems].map((x, i) => /* @__PURE__ */ React.createElement("div", { key: i, className: "alert warn" }, x)), /* @__PURE__ */ React.createElement("div", { className: "flex bottom" }, /* @__PURE__ */ React.createElement(Btn, { onClick: () => open(dir?.path || "") }, "重新选择"), /* @__PURE__ */ React.createElement(
+  ), [...plan.warnings, ...preview.companions.problems].map((x, i) => /* @__PURE__ */ React.createElement("div", { key: i, className: "alert warn" }, x))), /* @__PURE__ */ React.createElement("div", { className: "flex bottom" }, /* @__PURE__ */ React.createElement(Btn, { onClick: () => open(dir?.path || "") }, "重新选择"), /* @__PURE__ */ React.createElement(
     Btn,
     {
       kind: "primary",
@@ -806,7 +908,7 @@ function Importer({ s, done }) {
         if (preview.alreadyAdded) return done(preview.alreadyAdded);
         const r = await s.act(
           "add",
-          { path, attachProjector: !!plan.mmproj },
+          { path, attachProjector: !!plan?.mmproj },
           "已加入模型库"
         );
         if (r?.ok) done(r.id);
@@ -823,7 +925,7 @@ function Importer({ s, done }) {
     },
     /* @__PURE__ */ React.createElement("span", { className: "grow" }, x.name),
     x.size ? sizes(x.size) : "›"
-  )), dir && !dir.entries.length && /* @__PURE__ */ React.createElement("p", null, "此处没有 GGUF 文件或子目录"))));
+  )), dir && !dir.entries.length && /* @__PURE__ */ React.createElement("p", null, "此处没有模型文件或子目录"))));
 }
 function DownloadFolder({ s, close }) {
   const { downloadDir, defaultDownloadDir } = s.data;
@@ -990,6 +1092,7 @@ function LocalModelsPanel() {
   const service = useService(), [forms, setForms] = useState({}), [tab, go] = useState("library"), [active, choose] = useState(null);
   const s = {
     ...service,
+    go,
     forms,
     updateForm(id, draft, custom) {
       setForms((old) => ({ ...old, [id]: { draft, custom } }));
@@ -999,7 +1102,13 @@ function LocalModelsPanel() {
     ["library", "已安装"],
     ["market", "模型市场"],
     ["engines", "引擎"]
-  ].map(([id, name]) => /* @__PURE__ */ React.createElement(Btn, { key: id, "aria-pressed": tab === id, onClick: () => go(id) }, name))), /* @__PURE__ */ React.createElement(Notice, { service: s }), !s.data ? !s.fail && /* @__PURE__ */ React.createElement("p", null, "正在读取模型…") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Memory, { hw: s.data.hardware }), /* @__PURE__ */ React.createElement(CoreSession, { s }), !s.data.serverExeFound && tab !== "engines" && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, "未找到 llama-server，请在插件配置中填写 serverExe 路径。"), tab === "engines" ? /* @__PURE__ */ React.createElement(Connections, { s }) : tab === "library" ? /* @__PURE__ */ React.createElement(Library, { s, active, choose, add: () => go("add") }) : tab === "market" ? /* @__PURE__ */ React.createElement(Market, { s }) : /* @__PURE__ */ React.createElement(
+  ].map(([id, name]) => /* @__PURE__ */ React.createElement(Btn, { key: id, "aria-pressed": tab === id, onClick: () => go(id) }, name))), /* @__PURE__ */ React.createElement(Notice, { service: s }), !s.data ? !s.fail && /* @__PURE__ */ React.createElement("p", null, "正在读取模型…") : /* @__PURE__ */ React.createElement(React.Fragment, null, tab !== "engines" && /* @__PURE__ */ React.createElement(Memory, { hw: s.data.hardware }), (tab !== "library" || !s.data.models.some((x) => x.id === s.data.coreSession?.id) || active && active !== s.data.coreSession?.id) && /* @__PURE__ */ React.createElement(CoreSession, { s }), tab !== "engines" && s.data.coreInfo?.task && /* @__PURE__ */ React.createElement("div", { className: "perf" }, /* @__PURE__ */ React.createElement("div", { className: "flex" }, /* @__PURE__ */ React.createElement("span", { className: "grow" }, s.data.coreInfo.task.stage, " ", s.data.coreInfo.task.done ? sizes(s.data.coreInfo.task.done) : ""), /* @__PURE__ */ React.createElement(Btn, { onClick: () => call("cancelCore") }, "取消")), /* @__PURE__ */ React.createElement(
+    "progress",
+    {
+      max: s.data.coreInfo.task.total || 1,
+      value: s.data.coreInfo.task.total ? s.data.coreInfo.task.done : void 0
+    }
+  )), !s.data.serverExe && !s.data.models.length && tab === "library" && !s.data.coreSession && /* @__PURE__ */ React.createElement("div", { className: "alert warn" }, s.data.tandemExe ? "需要运行普通 GGUF 模型？" : "还没有安装通用推理引擎。", " ", /* @__PURE__ */ React.createElement(Btn, { kind: "primary", icon: "down", onClick: () => go("engines") }, "去安装 llama.cpp")), tab === "engines" ? /* @__PURE__ */ React.createElement(Connections, { s }) : tab === "library" ? /* @__PURE__ */ React.createElement(Library, { s, active, choose, add: () => go("add") }) : tab === "market" ? /* @__PURE__ */ React.createElement(Market, { s }) : /* @__PURE__ */ React.createElement(
     Importer,
     {
       s,
