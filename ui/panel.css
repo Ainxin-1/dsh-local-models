@@ -183,7 +183,7 @@
 .lm .hardware {
   display: grid;
   align-items: center;
-  grid-template-columns: 1fr minmax(420px, 52%);
+  grid-template-columns: minmax(0, 1fr) minmax(420px, 52%);
   gap: 12px;
   font-size: 13px;
   background: var(--soft);
@@ -196,8 +196,24 @@
 .lm .model svg {
   color: var(--blue);
 }
-.lm .device svg {
+.lm .device select {
+  font-weight: 600;
+  padding: 4px 6px;
+  text-overflow: ellipsis;
+}
+.lm .device .lm-btn {
   flex: none;
+  padding: 4px 10px;
+}
+.lm .device small {
+  margin-top: 3px;
+}
+.lm .hardware [role='alert'] {
+  grid-column: 1/-1;
+  color: light-dark(#96570b, #ffd184);
+}
+.lm .hardware .unavailable {
+  white-space: normal;
 }
 .lm .usage {
   display: grid;
@@ -226,6 +242,50 @@
 }
 .lm .ram meter::-webkit-meter-optimum-value {
   background: #38ab99;
+}
+.lm .validation > input,
+.lm .validation > label input {
+  display: block;
+  margin: 8px 0;
+  width: 100%;
+}
+.lm .validation small,
+.lm .validation .job {
+  overflow-wrap: anywhere;
+}
+.lm .validation {
+  margin-top: 12px;
+}
+.lm .validation > .flex {
+  flex-wrap: wrap;
+  margin: 10px 0 6px;
+}
+.lm .validation select {
+  flex: 1 1 100px;
+  padding: 6px;
+}
+.lm .validation details {
+  margin-top: 8px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.lm .trial-tier {
+  border-top: 1px solid var(--edge);
+  padding-top: 12px;
+  margin-top: 12px;
+}
+.lm .trial-result {
+  background: var(--soft);
+  padding: 10px 12px;
+  border-radius: 8px;
+  margin-top: 8px;
+}
+.lm .trial-result .flex {
+  flex-wrap: wrap;
+}
+.lm .trial-result .lm-btn {
+  font-size: 12px;
+  padding: 4px;
 }
 .lm .workspace {
   display: grid;
@@ -384,8 +444,43 @@
   padding: 10% 10px;
   text-align: center;
 }
-.lm .empty button {
-  margin: 20px auto;
+.lm .empty .flex {
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-top: 20px;
+}
+.lm .toast {
+  position: fixed;
+  z-index: 10;
+  inset: auto 16px 16px auto;
+  max-width: min(420px, calc(100cqw - 32px));
+  margin: 0;
+  color: var(--ink);
+  border: 1px solid var(--edge);
+  background: light-dark(#fff, #222936);
+  box-shadow: 0 5px 24px #0002;
+}
+.lm .launch-dialog {
+  width: min(430px, 92vw);
+  color: var(--ink);
+  border-radius: 15px;
+  border: 1px solid var(--edge);
+  padding: 20px 24px;
+  background: light-dark(#fff, #222936);
+}
+.lm .launch-dialog::backdrop {
+  background: #121c3059;
+}
+.lm .launch-dialog .flex {
+  margin-top: 20px;
+  justify-content: flex-end;
+}
+.lm .projector-picker {
+  display: block;
+  margin: 12px 0 6px;
+}
+.lm .projector-picker select {
+  text-overflow: ellipsis;
 }
 .lm .empty svg {
   width: 32px;
@@ -663,6 +758,23 @@
   padding: 11px 14px;
   overflow-wrap: anywhere;
 }
+.lm #magnitude-detail a {
+  white-space: nowrap;
+  color: var(--blue);
+}
+.lm .compatible-models {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.lm .compatible-models .lm-btn {
+  justify-content: space-between;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  height: auto;
+  min-height: 34px;
+}
 .lm .core-detail small + small,
 .lm .engine-footer small {
   margin-top: 4px;
@@ -756,6 +868,7 @@
 }
 
 .lm .engine-picker {
+  container-type: inline-size;
   margin-top: 18px;
 }
 .lm .engine-picker label {
@@ -764,7 +877,20 @@
 }
 .lm .engine-picker .flex:first-child {
   align-items: flex-end;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.lm .engine-picker .flex:first-child label {
+  flex-basis: 145px;
+}
+@container (max-width:420px) {
+  .lm .engine-picker .flex:first-child label {
+    flex-basis: 100%;
+  }
+  .lm .engine-picker .flex:first-child button {
+    flex: 1;
+    padding-inline: 6px;
+  }
 }
 .lm .engine-picker select {
   height: 38px;

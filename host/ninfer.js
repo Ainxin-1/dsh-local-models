@@ -42,7 +42,8 @@ function valid(file, size) {
 }
 export function copyInfo(entry, m) {
   const x = location(entry, m)
-  return { ...x, ready: valid(x.file, x.size) }
+  const ready = valid(x.file, x.size)
+  return { ...x, ready, bytes: ready ? statSync(x.file).size : undefined }
 }
 export async function publish(entry, m, x, part) {
   if (dirname(part) !== x.dir || location(entry, m).file !== x.file || !valid(part, x.size))

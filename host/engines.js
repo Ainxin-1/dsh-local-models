@@ -101,7 +101,7 @@ export function signature(info, model, hw, cfg, engine, projector, shards) {
     info.sizeBytes,
     shards.map((s) => stamp(s.path)),
     stamp(projector?.path),
-    hw.uuid || hw.name,
+    hw.uuid || (hw.backend === 'cpu' ? hw.name : hw.id || hw.name),
     hw.totalMiB,
     hw.ram?.totalMiB,
     cfg.backend,
@@ -151,9 +151,9 @@ export function engineArgs(launch, cfg) {
       String(launch.batch),
       '--ubatch-size',
       String(Math.min(launch.batch, 128)),
-      '--parallel',
-      '1',
     )
+  if (!(cfg.extraArgs || []).some((x) => /^(--parallel|-np)(=|$)/.test(String(x).trim())))
+    args.push('--parallel', '1')
   if (launch.speculative && launch.hasDraftHead) {
     args.push(
       '--spec-type',

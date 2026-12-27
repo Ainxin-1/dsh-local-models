@@ -1,11 +1,27 @@
 import { resolve, basename } from 'node:path'
 import { existsSync, mkdirSync } from 'node:fs'
-import { modelEngines, chooseEngine, coreWindow, windows } from './host/model-engines.js'
+import {
+  modelEngines,
+  chooseEngine,
+  selectedEngine,
+  launchAutomatic,
+  windows,
+} from './host/model-engines.js'
 import { realpath, stat } from 'node:fs/promises'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { networkInterfaces } from 'node:os'
-import { race } from './host/core-race.js'
-import { coreManager } from './host/cores.js'
+import { race, trialEntry } from './host/core-race.js'
+import {
+  identity,
+  capacityLimit,
+  stableWindow,
+  validationInfo,
+  saveResults,
+} from './host/validation.js'
+import { checkMagnitudeService } from './host/magnitude.js'
+import { nativeId } from './host/native.js'
+import { binding } from './host/devices.js'
+import { coreManager, gpuProfile, runtimeIssue } from './host/cores.js'
 import { coreServer } from './host/core-server.js'
 import { sample } from './host/timings.js'
 import { createBench } from './host/benchmark.js'
@@ -14,9 +30,16 @@ import { sources, connect, discover, checkConnection } from './host/connections.
 import { createPlanner } from './host/planner.js'
 import { createRuntime } from './host/runtime.js'
 import { openStore } from './host/store.js'
-import { editProvider, providerIdOf } from './host/providers.js'
+import { checkProvider, editProvider, modelNames, providerIdOf } from './host/providers.js'
+import { localChats } from './host/chat.js'
 import { localContexts } from './host/context.js'
 import { browse, findFreePort, probePort } from './host/system.js'
+import { lifecycle } from './host/lifecycle.js'
+import { probeCapabilities } from './host/capabilities.js'
+import { suggestions } from './host/catalog.js'
+import { diagnose, redact } from './host/diagnostics.js'
+import { storage, scan } from './host/storage.js'
+import { transfers } from './host/transfers.js'
 import { createMarket } from './host/market.js'
 
 export const inject = ['webServer']
@@ -92,6 +115,13 @@ function lookup(state, id) {
 }
 function applySettings(model, values) {
   validateSettings(model, values)
+  if ('projectorName' in values) {
+    const name = values.projectorName
+    if (name === null) delete model.projectorName
+    else if (typeof name === 'string' && !/[/\\]/.test(name) && /\.gguf$/i.test(name))
+      model.projectorName = name
+    else throw Error('请选择同目录的视觉投影器')
+  }
   for (const key of ['disableThinking', 'attachProjector', 'speculative']) {
     if (key in values) {
       if (typeof values[key] !== 'boolean') throw Error('参数无效 ' + key)
@@ -111,12 +141,21 @@ function applySettings(model, values) {
   if (typeof values.label === 'string') model.archLabel = values.label.trim().slice(0, 60)
 }
 const changes = new Set([
+  'beginChat',
+  'repairPort',
+  'toolPolicy',
+  'applyStorage',
+  'lifecycle',
+  'capabilities',
+  'setDevice',
   'setEngine',
+  'launchSelected',
   'setCoreWindow',
   'installCore',
   'rollbackCore',
   'switchNative',
   'compareCore',
+  'useComparison',
   'convertCore',
   'startCore',
   'stopCore',
@@ -141,18 +180,38 @@ const changes = new Set([
   'setArchLabel',
   'sync',
 ])
-export function createService(ctx, config = {}) {
-  const cfg = { ...DEFAULTS, ...config }
+export function createService(ctx, config = {}, { detect, spawnServer } = {}) {
+  const cfg = { ...DEFAULTS, ...config, transfers: transfers() }
+  const files = storage()
+  let installing
   if (!Number.isInteger(cfg.portStart) || cfg.portStart < 1 || cfg.portStart > 65535)
     throw Error('无效的起始端口')
   const dir = resolve(process.env.DSH_HOME ?? process.cwd(), cfg.modelsDir)
   mkdirSync(dir, { recursive: true })
   const store = openStore(dir)
   const engines = createEngines(cfg, dir)
-  const planner = createPlanner(cfg, engines)
+  const planner = createPlanner(
+    cfg,
+    engines,
+    store.load().devicePreference,
+    detect,
+    (m, hw, id, limit) => {
+      const item = cores.snapshot([], hw).items.find((x) => x.id === id)
+      if (!item || item.runtimeIssue) return
+      const key = identity(m, item, hw, { engines, cfg }).key
+      const ceiling = capacityLimit(m.validations, key, hw.vramMiB, limit)
+      return { ceiling, size: stableWindow(m.validations, key, ceiling) }
+    },
+  )
   const bench = createBench(planner, engines, cfg)
   const externalStop = new AbortController()
-  const contexts = localContexts(ctx)
+  const recentIssues = new Map()
+  const contexts = localContexts(
+    ctx,
+    (a, r) => life.status(a, r),
+    (route) =>
+      store.load().models.find((m) => providerIdOf(m) === route.provider)?.preferredTools || [],
+  )
   let closed = false,
     tail = Promise.resolve()
   function queue(fn) {
@@ -163,24 +222,81 @@ export function createService(ctx, config = {}) {
     tail = result.catch(() => {})
     return result
   }
-  const runtime = createRuntime(cfg, dir, store, (id, pid) => {
-    void queue(() => {
-      const state = store.load()
-      const m = state.models.find((m) => m.id === id)
-      if (m?.runtime?.pid === pid) {
-        delete m.runtime
-        store.save(state)
-      }
-    }).catch((err) => ctx.logger?.warn?.(err.message))
-  })
+  const runtime = createRuntime(
+    cfg,
+    dir,
+    store,
+    (id, pid) => {
+      void queue(async () => {
+        const state = store.load()
+        const m = state.models.find((m) => m.id === id)
+        if (m?.runtime?.pid === pid) {
+          delete m.runtime
+          store.save(state)
+          if (m.launch) await sync(state, m)
+        }
+      }).catch((err) => ctx.logger?.warn?.(err.message))
+    },
+    spawnServer,
+  )
   const market = createMarket(cfg, dir, dispatch)
   const syncErrors = new Map()
-  const cores = coreManager(cfg, dir)
+  const cores = coreManager(cfg, dir, {
+    detectGPU: async () => gpuProfile(await planner.hardware(true)),
+  })
+  const trials = { dir, planner, cfg, engines, runtime, cores }
+  const coreItems = (state) => cores.snapshot(state.models, planner.current).items
   const server = coreServer(dir, (m) => {
     void queue(async () => {
       const state = store.load()
       if (state.coreSession?.token === m.token) await restoreCore(state)
     }).catch((e) => ctx.logger?.warn?.(e.message))
+  })
+  function chatService() {
+    if (closed) return
+    if (server.live?.ready) {
+      const { model } = server.live
+      return { service: server.live, model, pid: model.pid }
+    }
+    const live = runtime.live
+    if (live?.phase === 'ready') {
+      const model = lookup(store.load(), live.id)
+      if (model.port === live.port && model.runtime?.pid === live.proc.pid)
+        return { service: live, model, pid: live.proc.pid }
+    }
+  }
+  const chats = localChats(ctx, chatService)
+  let probing
+  const life = lifecycle(ctx, {
+    state: store.load,
+    timings: chats.timings,
+    verify: (opts, id) => {
+      const active = chatService()
+      if (active?.model.id !== id) throw Error('本地模型未就绪，请先启动选定的模型')
+      const route = checkProvider(ctx, active.model)
+      if (route.model !== opts.model || route.provider !== opts.provider)
+        throw Error('本地模型服务已变化，请重新选择会话模型')
+    },
+    queue,
+    live: () => runtime.live,
+    report: (id, err) => {
+      if (!err) {
+        const managed = server.live?.model.id === id
+        recentIssues.set(id, {
+          managed,
+          at: Date.now(),
+          cleared: true,
+          baseline: runtime.logSize(id, managed),
+        })
+        return
+      }
+      const issue = diagnose(err.message || err)
+      if (!issue.title.startsWith('未识别'))
+        recentIssues.set(id, { issue, managed: server.live?.model.id === id, at: Date.now() })
+    },
+    start: (m) => run({ op: 'start', id: m.id }),
+    stop: (id) => run({ op: 'stop', id }),
+    busy: () => !!(server.live || bench.snapshot() || cores.busy || probing),
   })
   async function restoreCore(state) {
     const session = state.coreSession
@@ -198,12 +314,14 @@ export function createService(ctx, config = {}) {
     try {
       if (closed) throw Error('插件已卸载')
       const all = [...state.models, ...(state.connections ?? [])]
-      if (!remove && model.core) {
-        const ix = all.findIndex((m) => m.id === model.id)
-        if (ix < 0) all.push(model)
-        else all[ix] = model
+      const active = server.live?.ready ? server.live.model : null
+      if (active) {
+        const ix = all.findIndex((m) => m.id === active.id)
+        if (ix < 0) all.push(active)
+        else all[ix] = active
       }
-      await editProvider(ctx, model, remove, all)
+      const running = active || (runtime.live?.phase === 'ready' && runtime.live)
+      await editProvider(ctx, model, remove, all, running ? providerIdOf(running) : undefined)
       contexts.sync(
         providerIdOf(model),
         model.remoteId ?? model.id,
@@ -224,8 +342,13 @@ export function createService(ctx, config = {}) {
   }
   async function plan(model, budget) {
     const { info, plan } = await planner.inspect(model, budget)
-    if (plan.tandemOK) model.tandemOK = true
-    if (!plan.contextSize) throw Error(plan.warnings.join(' '))
+    model.tensorTypes = info.tensorTypes
+    model.tandemOK = plan.tandemOK
+    if (!plan.contextSize) {
+      const error = Error(plan.warnings.join(' '))
+      error.noWindow = true
+      throw error
+    }
     Object.assign(model, {
       architecture: info.architecture,
       sizeBytes: info.sizeBytes,
@@ -236,6 +359,7 @@ export function createService(ctx, config = {}) {
   }
   async function start(state, model, restart = false) {
     const { id } = model
+    recentIssues.delete(id)
     const live = runtime.live
     if (live?.id === id && !restart) return { ok: true, ...runtime.snapshot()[0] }
 
@@ -244,11 +368,15 @@ export function createService(ctx, config = {}) {
     // includes the memory that will be released on stop.
     let budget = live?.budget ?? (await planner.hardware(true))
     await plan(model, budget)
+    const issue = runtimeIssue(model.launch.engine, budget)
+    if (issue) throw Error(issue)
     if (!runtime.exe(model.launch.engine))
       throw Error('未找到对应的推理引擎，请前往「引擎」下载安装')
     if (live?.id !== id) await assignPort(state, model)
     if (live) {
+      if (life.active(live.id)) throw Error('模型仍在处理请求，暂不能切换')
       await runtime.stop(state, live.id)
+      if (live.id !== id) await sync(state, lookup(state, live.id))
       // Measure the baseline after the old process has released its allocation.
       budget = await planner.hardware(true)
       await plan(model, budget)
@@ -257,6 +385,20 @@ export function createService(ctx, config = {}) {
     try {
       result = await runtime.launch(state, model, budget)
     } catch (err) {
+      if (
+        err.memoryFailure &&
+        !closed &&
+        !runtime.live &&
+        !model.contextSize &&
+        !model.launch.tuned &&
+        !restart &&
+        !model.launch.candidates?.length
+      ) {
+        delete model.launch
+        store.save(state)
+        await sync(state, model, true)
+        throw err
+      }
       if (!model.launch.tuned || closed || runtime.live || /取消|端口/.test(err.message)) throw err
       const label = model.launch.tuned
       const failed = model.bench?.rows.find((x) => x.label === label)
@@ -274,16 +416,126 @@ export function createService(ctx, config = {}) {
     planner.invalidate()
     return { ...result, displaced: live && live.id !== id ? 1 : 0, ...(await sync(state, model)) }
   }
-  function list(state) {
+  // Never present a previous device's tuning as the current launch plan when
+  // re-planning failed. Its saved parameters still belong to the model.
+  function displayModel(m, hw) {
+    if (!hw || !m.launch || m.runtime || (!hw.error && m.launch.target?.id === hw.id)) return m
+    return {
+      ...m,
+      launch: {
+        engine: m.launch.engine,
+        gpuLayers: hw.backend === 'cpu' ? 0 : undefined,
+        disableThinking: m.launch.disableThinking,
+        mmproj: m.launch.mmproj,
+        kvBytesPerToken: m.launch.kvBytesPerToken,
+        kvType: m.launch.kvType,
+      },
+    }
+  }
+  function list(state, hw = planner.current) {
+    const names = modelNames([...state.models, ...(state.connections ?? [])])
     return {
       ok: true,
       currentId: state.currentId,
       connections: state.connections ?? [],
       sources,
-      models: state.models.map(({ apiKey, contextTrials, nativeProfiles, ...m }) => ({
-        ...m,
+      models: state.models.map(({ apiKey, contextTrials, nativeProfiles, validations, ...m }) => ({
+        ...displayModel(m, hw),
+        display: names.get(providerIdOf(m)),
+        chatTimings: chats.timings.recent(m.id),
         missing: !existsSync(m.path),
       })),
+    }
+  }
+
+  // The currently loaded weights will be released by the switch. Keep the live
+  // hardware meters separate from the budget used to preview another engine.
+  function previewBudget(hw) {
+    const baseline = runtime.live?.budget ?? server.live?.budget
+    return baseline && !hw?.error && baseline.id === hw?.id ? baseline : hw
+  }
+
+  // A panel may have been left open while another window restarted the server.
+  // Never displace a process other than the one the user saw and confirmed.
+  function checkSession(expected) {
+    const active = server.snapshot() || runtime.snapshot()[0]
+    if (!active && expected === null) return
+    if (
+      !active ||
+      !active.pid ||
+      expected?.pid !== active.pid ||
+      expected.id !== active.id ||
+      expected.engine !== (active.core || active.engine)
+    )
+      throw Error('运行状态已变化，请确认当前模型后再启动')
+    if (!(active.core ? active.ready : active.phase === 'ready') || life.active(active.id))
+      throw Error('模型正在启动或处理请求，请稍后再切换')
+    return active
+  }
+
+  let pendingCoreLaunch
+  async function launchSelected(state, args) {
+    const { id, engine, expected, prepare } = args
+    const active = checkSession(expected)
+    const original = lookup(state, id)
+    if (!existsSync(original.path)) throw Error('找不到模型文件')
+    if (
+      state.models.some(
+        (m) => m.runtime && (m.id !== runtime.live?.id || m.runtime.pid !== runtime.live?.proc.pid),
+      )
+    )
+      throw Error('上次服务仍有进程记录，请先确认进程状态')
+    const hw = previewBudget(await planner.hardware(true))
+    const items = coreItems(state)
+    const candidate = structuredClone(original)
+    delete candidate.runtime
+    const changed = selectedEngine(original) !== engine
+    const option = validationInfo(candidate, items, hw, trials).options.find((o) => o.id === engine)
+    if (!option?.available) throw Error(option?.reason || '该模型或设备不支持所选引擎')
+    if (!nativeId(engine) && !option.automatic && !option.window)
+      throw Error(option.reason || '可用容量不足')
+    if (
+      engine === 'ninfer' &&
+      !items.find((i) => i.id === engine)?.copies?.[id]?.ready &&
+      prepare !== true
+    )
+      throw Error('请先确认生成 NInfer 文本副本')
+    if (engine === 'magnitude') await checkMagnitudeService()
+    if (changed) await chooseEngine(candidate, engine, items, (m) => plan(m, hw), hw)
+    if (active && nativeId(engine)) {
+      await plan(candidate, hw)
+      if (candidate.launch.engine !== engine || !runtime.exe(engine))
+        throw Error('所选引擎当前不可用')
+    }
+    if (closed) throw Error('插件已卸载')
+    checkSession(expected)
+    if (active) {
+      const stopped = await run({ op: 'stop', id: active.id })
+      if (stopped.warning) throw Error(stopped.warning)
+      planner.invalidate()
+    }
+    const next = store.load()
+    const previous = lookup(next, id)
+    if (changed) {
+      next.models[next.models.indexOf(previous)] = candidate
+      store.save(next)
+      runtime.failures.delete(id)
+    }
+    try {
+      // Normal startup re-samples capacity after exit and applies the engine's
+      // own profile, including any settings explicitly saved for that engine.
+      return await run({ op: 'start', id, engine, prepare, allowFolder: args.allowFolder === true })
+    } catch (e) {
+      if (changed && !runtime.live && !server.live) {
+        const failed = store.load()
+        const target = lookup(failed, id)
+        if (!target.runtime && !failed.coreSession) {
+          failed.models[failed.models.indexOf(target)] = previous
+          store.save(failed)
+          if (!closed) await sync(failed, previous, !previous.launch)
+        }
+      }
+      throw e
     }
   }
   async function status(state) {
@@ -292,7 +544,7 @@ export function createService(ctx, config = {}) {
     await runtime.updateTiming()
     const running = runtime.snapshot()
     const serverExe = runtime.exe()
-    const coreInfo = cores.snapshot(state.models)
+    const coreInfo = cores.snapshot(state.models, hw)
     const available = coreInfo.error
       ? [
           { id: 'llama', name: 'llama.cpp', native: true, ready: !!serverExe },
@@ -311,9 +563,22 @@ export function createService(ctx, config = {}) {
       serverExeFound: !!serverExe || !!engines.exe('tandem'),
       tandemExe: engines.exe('tandem'),
       coreInfo,
-      modelEngines: Object.fromEntries(state.models.map((m) => [m.id, modelEngines(m, available)])),
+      modelEngines: Object.fromEntries(
+        state.models.map((m) => [
+          m.id,
+          validationInfo(
+            { ...m, missing: !existsSync(m.path) },
+            available,
+            previewBudget(hw),
+            trials,
+          ),
+        ]),
+      ),
       coreSession: server.snapshot(),
       benchmark: bench.snapshot(),
+      streamHook: life.available,
+      probing: probing?.id,
+      activeRequests: state.models.filter((m) => life.active(m.id)).map((m) => m.id),
       modelsDir: dir,
       lanAddresses,
       stale: state.models
@@ -324,40 +589,71 @@ export function createService(ctx, config = {}) {
       apiKeys: Object.fromEntries(
         state.models.map((m) => [m.id, m.apiKey ? '…' + m.apiKey.slice(-4) : null]),
       ),
-      hardware: hw,
+      hardware: {
+        ...hw,
+        busy: !!(
+          runtime.live ||
+          server.live ||
+          cores.busy ||
+          cores.checking ||
+          bench.snapshot() ||
+          state.models.some((m) => m.runtime)
+        ),
+      },
     }
   }
   async function run({ op, ...args }) {
+    if (op === 'hfFiles') {
+      const result = await market.hfFiles(args)
+      if (result.ok) {
+        const hw = await planner.hardware()
+        result.variants = suggestions(result.repo, result.files, hw)
+        result.deviceId = hw.id
+      }
+      return result
+    }
     if (
       [
         'market',
         'hfSearch',
-        'hfFiles',
         'setDownloadDir',
         'downloadFile',
         'downloadCancel',
         'downloadResume',
+        'retryVerification',
       ].includes(op)
     )
       return market[op](args)
+    if (op === 'deploy') {
+      const hw = await planner.hardware(true)
+      const core = cores.snapshot([], hw).items.find((x) => x.id === args.engine)
+      if (args.deviceId !== hw.id) throw Error('推理设备已变化，请重新打开仓库')
+      if (hw.error || !core || !(core.ready || core.usingOriginal) || core.runtimeIssue)
+        throw Error('请先安装与设备匹配的引擎')
+      if (args.dir !== market.snapshot().downloadDir) throw Error('下载目录已变化，请重新确认')
+      return market.deploy(args)
+    }
     if (op === 'engines')
       return {
         ok: true,
         llama: await engines.inspect('llama'),
         tandem: await engines.inspect('tandem'),
       }
-    if (op === 'discover') return { ok: true, ids: await discover(args.port) }
+    if (op === 'discover') return { ok: true, ids: await discover(args.port, args.source) }
     if (op === 'browse')
       return browse(
         args.path,
         args.directoriesOnly === true,
         args.models === true ? 'all' : args.basalt === true,
+        args.models === true ? planner.header : undefined,
       )
     if (op === 'checkCores') {
       await cores.check(args.force === true)
       return { ok: true }
     }
+    if (op === 'transferSettings') return cfg.transfers.set(args)
     if (op === 'cancelCore') {
+      installing?.abort()
       cores.cancel()
       return { ok: true }
     }
@@ -372,24 +668,197 @@ export function createService(ctx, config = {}) {
       if (op === 'switchNative') cores.switchNative(args.core, args.external)
       else await cores.apply(args.core, args.key, op === 'rollbackCore')
       planner.invalidate()
+      if (op === 'installCore' && args.verifyModelId) {
+        try {
+          const result = await run({
+            op: 'compareCore',
+            modelId: args.verifyModelId,
+            only: args.core,
+            contextSize: args.verifySize || 2048,
+          })
+          const row = result.report.rows[0]
+          return {
+            ok: true,
+            warning: !row.ok
+              ? '新版验证失败，可在引擎详情回退 · ' + row.error
+              : row.change < 0
+                ? '新版生成速度下降 ' + Math.abs(row.change) + '%，可在引擎详情回退'
+                : '新版加载及短对话通过',
+          }
+        } catch (e) {
+          return { ok: true, warning: '已安装，验证未完成，可在引擎详情回退 · ' + e.message }
+        }
+      }
       return { ok: true }
     }
     if (op === 'snapshot') await initialized
     const state = store.load()
+    if (op === 'launchSelected') return launchSelected(state, args)
     if (op === 'stop' && state.coreSession?.id === args.id) return run({ op: 'stopCore' })
     if (
       server.live &&
       (['start', 'benchmark'].includes(op) ||
         (changes.has(op) &&
           args.id === server.live.model.id &&
-          !['stopCore', 'testCore'].includes(op)))
+          !['stopCore', 'testCore', 'capabilities', 'toolPolicy', 'beginChat'].includes(op)))
     )
       throw Error('请先停止正在运行的模型')
     switch (op) {
+      case 'beginChat':
+        return chats.create(args)
+      case 'toolPolicy': {
+        const m = lookup(state, args.id)
+        const names = args.names
+        if (
+          !Array.isArray(names) ||
+          names.length > 32 ||
+          names.some((n) => typeof n !== 'string' || !/^[-.\w]{1,160}$/.test(n))
+        )
+          throw Error('请输入最多 32 个工具名')
+        m.preferredTools = [...new Set(names)]
+        store.save(state)
+        return { ok: true }
+      }
+      case 'diagnose': {
+        const m = lookup(state, args.id)
+        const managed = !!m.preferredCore || server.live?.model.id === m.id
+        const previous = recentIssues.get(m.id)
+        const since = previous?.cleared && previous.managed === managed ? previous.baseline : 0
+        const text = await runtime.logs(m, since, managed).catch(() => '')
+        const failure = managed ? null : runtime.failures.get(m.id)
+        const last = previous?.cleared ? null : previous
+        const issue =
+          last &&
+          last.managed === managed &&
+          Date.now() - last.at < 300000 &&
+          last.at > runtime.logTime(m.id, managed) &&
+          !failure
+            ? last.issue
+            : diagnose(text + '\n' + (failure || ''))
+        return { ok: true, issue, text: redact(text) }
+      }
+      case 'scan':
+        return scan(args, state.models)
+      case 'previewStorage':
+      case 'applyStorage': {
+        const m = lookup(state, args.id)
+        if (
+          m.runtime ||
+          runtime.live?.id === m.id ||
+          server.live?.model.id === m.id ||
+          state.coreSession?.id === m.id ||
+          life.active(m.id)
+        )
+          throw Error('请先停止模型')
+        if (state.models.some((x) => x !== m && pathKey(x.path) === pathKey(m.path)))
+          throw Error('其他模型仍引用此文件')
+        if (op === 'previewStorage') return files.preview(m, args)
+        return files.apply(m, args.token, async (action, dest) => {
+          if (life.active(m.id) || closed) throw Error('模型正在使用或插件已关闭，保留原文件')
+          if (action === 'trash') return run({ op: 'remove', id: m.id })
+          m.path = dest
+          if (m.format !== 'basalt') await plan(m, runtime.live?.budget)
+          store.save(state)
+        })
+      }
+      case 'lifecycle': {
+        const m = lookup(state, args.id)
+        if (
+          !life.available ||
+          typeof args.wake !== 'boolean' ||
+          ![0, 1, 5, 10, 15, 30, 60].includes(args.idleMinutes)
+        )
+          throw Error('请求钩子不可用或配置错误')
+        if (args.wake && (m.lanAccess || m.preferredCore || m.format === 'basalt'))
+          throw Error('按需唤醒适用于本机独占的 llama.cpp 或 tandem.cpp')
+        Object.assign(m, {
+          wake: args.wake,
+          idleMinutes: args.idleMinutes,
+          switchIdle: args.switchIdle === true,
+        })
+        store.save(state)
+        return { ok: true }
+      }
+      case 'capabilities': {
+        const m = lookup(state, args.id)
+        const session = server.live?.model
+        const proc = session || runtime.live
+        if (
+          proc?.id !== m.id ||
+          !(session ? server.live.ready : proc.phase === 'ready') ||
+          life.active(m.id)
+        )
+          throw Error('请先启动模型并等待当前请求完成')
+        const ac = new AbortController()
+        probing = { id: m.id, ac }
+        try {
+          const result = await probeCapabilities({
+            port: proc.port,
+            alias: session?.remoteId || m.id,
+            key: !session && m.lanAccess ? m.apiKey : null,
+            vision: !session && !!m.launch?.mmproj,
+            signal: ac.signal,
+          })
+          if ((server.live?.model || runtime.live) !== proc) throw Error('模型已停止')
+          const core = session?.core || m.launch.engine
+          const item = coreItems(state).find((x) => x.id === core)
+          if (!item) throw Error('引擎版本信息不可用')
+          m.probe = {
+            ...result,
+            core,
+            key: identity(m, item, planner.current, trials).key,
+            contextSize: proc.launch.contextSize,
+          }
+          store.save(state)
+          return { ok: true }
+        } finally {
+          probing = null
+        }
+      }
+      case 'setDevice': {
+        if (
+          runtime.live ||
+          server.live ||
+          state.coreSession ||
+          cores.busy ||
+          cores.checking ||
+          bench.snapshot() ||
+          state.models.some((m) => m.runtime)
+        )
+          throw Error('请先停止模型并等待引擎任务结束')
+        const previous = state.devicePreference || 'auto'
+        const hw = await planner.select(args.deviceId, args.expected)
+        state.devicePreference = args.deviceId
+        try {
+          store.save(state)
+        } catch (e) {
+          await planner.select(previous)
+          throw e
+        }
+        cores.invalidate()
+        for (const m of state.models) {
+          if (m.format === 'basalt') continue
+          try {
+            await plan(m, hw)
+            runtime.failures.delete(m.id)
+            if (!m.preferredCore) await sync(state, m)
+          } catch (e) {
+            runtime.failures.set(m.id, e.message)
+          }
+        }
+        store.save(state)
+        return { ok: true }
+      }
       case 'setEngine': {
+        const target = await planner.hardware()
+        if (args.deviceId && target.id !== args.deviceId) throw Error('设备已更换，请手动选择引擎')
         const model = lookup(state, args.id)
-        await chooseEngine(model, args.engine, cores.snapshot(state.models).items, (m) =>
-          plan(m, runtime.live?.budget),
+        await chooseEngine(
+          model,
+          args.engine,
+          coreItems(state),
+          (m) => plan(m, previewBudget(target)),
+          previewBudget(target),
         )
         store.save(state)
         runtime.failures.delete(model.id)
@@ -415,28 +884,104 @@ export function createService(ctx, config = {}) {
         await cores.prepare(lookup(state, args.modelId))
         return { ok: true }
       }
-      case 'compareCore':
+      case 'compareCore': {
+        if (
+          cores.busy ||
+          runtime.live ||
+          server.live ||
+          state.coreSession ||
+          state.models.some((m) => m.runtime)
+        )
+          throw Error('请先停止模型并等待任务完成')
+        if (args.deviceId && (await planner.hardware(true)).id !== args.deviceId)
+          throw Error('设备已更换，请在已安装页重新验证')
+        const m = lookup(state, args.modelId)
+        if (!existsSync(m.path)) throw Error('找不到模型文件')
+        const report = await cores.withTask(async (job) => {
+          try {
+            const result = await race(trials, state, args, job)
+            job.signal.throwIfAborted()
+            return result
+          } catch (e) {
+            if (job.signal.aborted) throw Error('验证已取消，保留原设置和记录')
+            throw e
+          }
+        })
+        if (closed) throw Error('插件已卸载')
+        saveResults(m, report)
+        let warning
+        if (!m.contextSize && !m.preferredCore && m.format !== 'basalt') {
+          try {
+            await plan(m, await planner.hardware(true))
+            runtime.failures.delete(m.id)
+            store.save(state)
+            warning = (await sync(state, m)).warning
+          } catch (e) {
+            if (e.noWindow) {
+              delete m.launch
+              store.save(state)
+              await sync(state, m, true)
+            }
+            runtime.failures.set(m.id, e.message)
+            warning = e.message
+          }
+        }
+        store.save(state)
+        return {
+          ok: true,
+          report,
+          warning:
+            warning || (report.rows.some((r) => r.ok) ? '' : '没有通过验证的引擎，请查看各项结果'),
+        }
+      }
+      case 'useComparison':
       case 'startCore': {
         if (cores.busy || runtime.live || server.live || state.models.some((x) => x.runtime))
           throw Error('请先等待安装完成并停止运行中的模型')
         if (state.coreSession && (await restoreCore(state)).warning) throw Error('请先恢复模型菜单')
+        const budget = await planner.hardware(true)
+        const { core, contextSize, modelId } = args
+        let entry
+        if (op === 'useComparison') {
+          const m = lookup(state, modelId)
+          const items = cores.snapshot([m], budget).items
+          const info = validationInfo(m, items, budget, trials)
+          const row = info.results?.find(
+            (x) => x.run === args.run && x.core === core && x.contextSize === contextSize,
+          )
+          if (!row?.ok || row.stale || row.unstable || !existsSync(m.path))
+            throw Error('验证结果已失效，请重新验证')
+          if (args.scope === 'default') {
+            await chooseEngine(m, core, items, (model) => plan(model, budget))
+            if (nativeId(core)) await plan(m, budget)
+            store.save(state)
+            return { ok: true, ...(nativeId(core) ? await sync(state, m) : {}) }
+          }
+          if (args.scope !== 'once') throw Error('请选择使用方式')
+          entry = await trialEntry(trials, m, core, contextSize, budget)
+        } else {
+          if (nativeId(core)) throw Error('请从模型页启动本机引擎')
+          entry = cores.active(core)
+        }
+        if (core === 'magnitude') await checkMagnitudeService()
+        const issue = runtimeIssue(core, budget, entry)
+        if (issue) throw Error(issue)
         try {
           const saveSession = (m) => {
             state.coreSession = m
             store.save(state)
           }
-          const model =
-            op === 'compareCore'
-              ? await cores.withTask((job) =>
-                  race(
-                    { dir, server, cores, planner, engines, runtime, cfg },
-                    state,
-                    args,
-                    job,
-                    saveSession,
-                  ),
-                )
-              : await server.launch(args.core, cores.active(args.core), state, args, saveSession)
+          recentIssues.delete(modelId)
+          const model = await server.launch(
+            core,
+            entry,
+            state,
+            { modelId, contextSize, path: args.path, allowFolder: args.allowFolder === true },
+            saveSession,
+            undefined,
+            binding(budget, core),
+          )
+          if (server.live) server.live.budget = budget
           const result = await sync(state, model)
           if (!result.registered || !server.live?.ready) throw Error(result.warning || '服务已退出')
           return { ok: true }
@@ -447,7 +992,7 @@ export function createService(ctx, config = {}) {
         }
       }
       case 'stopCore': {
-        server.stop()
+        await server.drain()
         return { ok: true, ...(await restoreCore(state)) }
       }
       case 'testCore': {
@@ -502,8 +1047,15 @@ export function createService(ctx, config = {}) {
         return list(state)
       case 'status':
         return status(state)
-      case 'snapshot':
-        return { ...list(state), ...(await status(state)), ...market.snapshot() }
+      case 'snapshot': {
+        const result = await status(state)
+        return {
+          ...list(state, result.hardware),
+          ...result,
+          ...market.snapshot(),
+          transfers: cfg.transfers.snapshot(),
+        }
+      }
       case 'preview': {
         const model = lookup(state, args.id)
         applySettings(model, args)
@@ -534,6 +1086,7 @@ export function createService(ctx, config = {}) {
         const { info, plan } = result
         Object.assign(model, {
           architecture: info.architecture,
+          tensorTypes: info.tensorTypes,
           sizeBytes: info.sizeBytes,
           contextTrain: info.contextTrain,
         })
@@ -555,11 +1108,15 @@ export function createService(ctx, config = {}) {
         const llm = ctx.get('llm')
         if (!llm) throw Error('LLM 服务不可用')
         const summary = (x) => (typeof x === 'string' ? x : { id: x.id, name: x.name })
-        return {
-          ok: true,
-          providers: ((await llm.listProviders?.()) ?? []).map(summary),
-          models: ((await llm.listModels?.()) ?? []).map(summary),
+        const providers = ((await llm.listProviders?.()) ?? []).map(summary)
+        const models = []
+        for (const item of providers) {
+          const provider = typeof item === 'string' ? item : item.id
+          if (!provider?.startsWith('local-m-')) continue
+          for (const row of (await llm.listModels?.(provider)) || [])
+            models.push({ provider, id: row.id, name: row.name })
         }
+        return { ok: true, providers, models }
       }
       case 'reasoningProbe': {
         const llm = ctx.get('llm')
@@ -648,34 +1205,68 @@ export function createService(ctx, config = {}) {
         return { ok: true }
       }
       case 'logs':
-        return { ok: true, text: await runtime.logs(model) }
+        return { ok: true, text: redact(await runtime.logs(model)) }
+      case 'repairPort': {
+        if (active || model.runtime || model.preferredCore || !model.launch)
+          throw Error('请先停止本机引擎')
+        const taken = new Set([...state.models, ...(state.connections || [])].map((x) => x.port))
+        const port = await findFreePort(cfg.portStart, taken)
+        if (!port) throw Error('没有可用端口')
+        model.port = port
+        store.save(state)
+        recentIssues.delete(id)
+        return { ok: true, port, ...(await sync(state, model)) }
+      }
       case 'select':
         state.currentId = id
         store.save(state)
         return { ok: true }
       case 'start': {
-        if (
-          args.engine &&
-          args.engine !== modelEngines(model, cores.snapshot(state.models).items).selected
-        )
+        await planner.hardware()
+        if (args.engine && args.engine !== modelEngines(model, coreItems(state)).selected)
           throw Error('引擎选择已变化，请重新启动')
         if (!model.preferredCore) return start(state, model)
         const core = model.preferredCore
         if (cores.busy || runtime.live || server.live || state.models.some((m) => m.runtime))
           throw Error('请先停止正在运行的模型')
-        const items = cores.snapshot(state.models).items
-        const choice = modelEngines(model, items).options.find((o) => o.id === core)
-        if (!choice?.available || !choice.window) throw Error('当前引擎不可用，请切换或重新安装')
+        const hw = await planner.hardware(true)
+        const items = coreItems(state)
+        const choice = validationInfo(model, items, hw, trials).options.find((o) => o.id === core)
+        if (!choice?.available || (!choice.automatic && !choice.window))
+          throw Error(choice?.reason || '当前引擎不可用，请切换或重新安装')
         if (core === 'ninfer' && !items.find((i) => i.id === core)?.copies?.[id]?.ready) {
           if (args.prepare !== true) throw Error('请在「已安装」中确认生成文本副本')
           await cores.prepare(model)
         }
-        return run({ op: 'startCore', core, modelId: id, contextSize: coreWindow(model, core) })
+        const controller = (pendingCoreLaunch = new AbortController())
+        try {
+          return await launchAutomatic(
+            choice,
+            model.coreWindows?.[core],
+            (contextSize) => {
+              controller.signal.throwIfAborted()
+              if (closed) throw Error('插件已卸载')
+              return run({
+                op: 'startCore',
+                core,
+                modelId: id,
+                contextSize,
+                allowFolder: args.allowFolder === true,
+              })
+            },
+            async () => {
+              await server.drain()
+              if (store.load().coreSession) throw Error('请先恢复模型菜单')
+            },
+          )
+        } finally {
+          pendingCoreLaunch = null
+        }
       }
       case 'stop':
         await runtime.stop(state, id)
         planner.invalidate()
-        return { ok: true }
+        return { ok: true, ...(active && model.launch ? await sync(state, model) : {}) }
       case 'sync':
         if (!model.launch) await plan(model, runtime.live?.budget)
         return { ok: true, ...(await sync(state, model)) }
@@ -688,6 +1279,7 @@ export function createService(ctx, config = {}) {
         store.save(state)
         runtime.cleanKey(id)
         runtime.failures.delete(id)
+        chats.timings.remove(id)
         return { ok: true, removed: 1 }
       }
       case 'setArchLabel':
@@ -783,6 +1375,7 @@ export function createService(ctx, config = {}) {
           state.models[state.models.indexOf(model)] = previous
           store.save(state)
           runtime.cleanKey(id)
+          if (previous.launch) await sync(state, previous)
           return { ok: false, error: err.message + '。已恢复原设置，模型已停止。' }
         }
         return { ok: false, error: err.message }
@@ -798,9 +1391,32 @@ export function createService(ctx, config = {}) {
       ...(await sync(state, model)),
     }
   }
+  function guardRequest(req) {
+    const activeId = server.live?.model.id || runtime.live?.id
+    if (
+      activeId &&
+      life.active(activeId) &&
+      (['start', 'launchSelected', 'stopCore'].includes(req.op) ||
+        (req.id === activeId && changes.has(req.op)))
+    )
+      throw Error('模型仍在处理请求，请等待结束')
+  }
   async function dispatch(req) {
     try {
       if (closed) throw Error('插件已卸载')
+      if (req.op === 'cancelProbe') {
+        probing?.ac.abort(Error('已取消能力检测'))
+        return { ok: true }
+      }
+      guardRequest(req)
+      if (req.op === 'stopCore') pendingCoreLaunch?.abort(Error('已取消启动'))
+      if (
+        req.op === 'compareCore' &&
+        req.deployment &&
+        (runtime.live || server.live || probing || bench.snapshot() || cores.busy)
+      )
+        return { ok: false, busy: true }
+      if (probing && changes.has(req.op)) throw Error('请先等待能力检测完成或取消')
       if (
         (req.op === 'stopCore' || (req.op === 'stop' && server.live?.model.id === req.id)) &&
         server.live
@@ -808,12 +1424,38 @@ export function createService(ctx, config = {}) {
         cores.cancel()
         server.stop()
       }
+      if (
+        req.op === 'setDevice' &&
+        (runtime.live || server.live || cores.busy || cores.checking || bench.snapshot())
+      )
+        throw Error('请先停止模型并等待任务结束')
+      if (cores.busy && changes.has(req.op) && !['stop', 'stopCore'].includes(req.op))
+        throw Error('正在执行引擎任务，请先等待完成或取消')
       if (req.op === 'cancelBenchmark')
         return bench.cancel(req.id) ? { ok: true } : { ok: false, error: '没有对应的跑分任务' }
       if (bench.snapshot() && changes.has(req.op) && req.op !== 'add')
         throw Error('本机正在跑分，请等待完成或取消')
       if (req.op === 'stop') runtime.cancel(req.id)
-      return await (changes.has(req.op) ? queue(() => run(req)) : run(req))
+      if (req.op === 'installCore') {
+        if (installing) throw Error('已有引擎安装任务')
+        const ac = (installing = new AbortController())
+        try {
+          return await cfg.transfers.use('引擎和依赖', req.core, ac.signal, () =>
+            queue(() => {
+              ac.signal.throwIfAborted()
+              return run(req)
+            }),
+          )
+        } finally {
+          installing = null
+        }
+      }
+      return await (changes.has(req.op)
+        ? queue(() => {
+            guardRequest(req)
+            return run(req)
+          })
+        : run(req))
     } catch (err) {
       return { ok: false, error: err.message }
     }
@@ -825,6 +1467,13 @@ export function createService(ctx, config = {}) {
     if (state.coreSession) {
       await server.reclaim(state.coreSession)
       await restoreCore(state)
+    }
+    if (!closed) {
+      try {
+        await editProvider(ctx, null, false, [...state.models, ...(state.connections ?? [])])
+      } catch (err) {
+        ctx.logger?.warn?.(err.message)
+      }
     }
     for (const m of state.connections ?? []) if (!closed) await sync(state, m)
     for (const model of state.models) {
@@ -853,7 +1502,11 @@ export function createService(ctx, config = {}) {
     ready,
     dispose() {
       closed = true
+      chats.dispose()
+      life.dispose()
+      probing?.ac.abort()
       contexts.dispose()
+      installing?.abort()
       market.dispose()
       cores.dispose()
       server.stop()

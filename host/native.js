@@ -2,11 +2,16 @@ import { isAbsolute, join } from 'node:path'
 import { statSync } from 'node:fs'
 
 export const nativeId = (id) => id === 'llama' || id === 'tandem'
-export const nativeBin = { llama: 'llama-server.exe', tandem: 'tandem-server.exe' }
+export const binaryServer = (id) => nativeId(id) || id === 'betelgeuse'
+export const nativeBin = {
+  betelgeuse: 'bel-server.exe',
+  llama: 'llama-server.exe',
+  tandem: 'tandem-server.exe',
+}
 
 export function nativePath(id, entry) {
   if (
-    !nativeId(id) ||
+    !binaryServer(id) ||
     typeof entry?.dir !== 'string' ||
     !isAbsolute(entry.dir) ||
     /^[/\\]{2}/.test(entry.dir)
@@ -31,6 +36,13 @@ export function nativePath(id, entry) {
 
 export function backend(id, gpu) {
   if (gpu.unsupportedOS) throw Error('自动安装目前支持 Windows x64')
+  if (id === 'betelgeuse') {
+    if (![86, 89].includes(gpu.sm))
+      throw Error('当前预编译包面向 NVIDIA SM 8.6，其他架构需要专用构建')
+    if (gpu.driver >= 580.65) return '13'
+    if (gpu.driver >= 576.02) return '12'
+    throw Error('请先更新 NVIDIA 显卡驱动至 576.02 或以上')
+  }
   if (gpu.sm >= 75 && gpu.driver >= 580.65) return '13'
   if (gpu.sm >= 60 && gpu.driver >= (id === 'llama' ? 551.78 : 576.02)) return '12'
   if (id === 'llama') return 'cpu'
@@ -46,6 +58,13 @@ export function nativeFiles(id, repo, r, gpu, asset) {
   )
     throw Error('引擎版本无效')
   const kind = backend(id, gpu)
+  if (id === 'betelgeuse') {
+    const name = 'betelgeuse-' + tag.slice(1) + '-windows-x86_64-cuda' + kind + '.zip'
+    return {
+      files: [asset(repo, r, { test: (n) => n === name })],
+      version: tag + ' · CUDA ' + kind,
+    }
+  }
   const prefix = llama ? 'llama-' + tag + '-bin-win-' : 'tandem-' + tag + '-win-'
   const variant = kind === 'cpu' ? 'cpu' : 'cuda-' + kind
   const files = []

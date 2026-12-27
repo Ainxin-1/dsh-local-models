@@ -1,5 +1,6 @@
 import { engineArgs, createEngines } from './engines.js'
-import { latestTiming } from './timings.js'
+import { deviceEnv } from './devices.js'
+import { latestTiming, measure } from './timings.js'
 import { join } from 'node:path'
 import { statSync, fstatSync, openSync, closeSync, existsSync, unlinkSync } from 'node:fs'
 import { open } from 'node:fs/promises'
@@ -101,10 +102,14 @@ export function createRuntime(
     } catch {}
   }
 
-  async function logs(model, since = 0) {
-    const file = await open(logFile(model.id), 'r')
+  async function logs(model, since = 0, managed = false) {
+    const file = await open(
+      managed ? join(storeDir, 'sessions', model.id, 'service.log') : logFile(model.id),
+      'r',
+    )
     try {
       const { size } = await file.stat()
+      if (since > size) since = 0
       const buf = Buffer.alloc(Math.min(Math.max(0, size - since), 32768))
       await file.read(buf, 0, buf.length, size - buf.length)
       const text = buf.toString('utf8').split(/\r?\n/).slice(-100).join('\n')
@@ -161,13 +166,13 @@ export function createRuntime(
     // model; empty entries are skipped so the default argv stays minimal.
     if (typeof cfg.device === 'string' && cfg.device.trim()) {
       argv.push('--device', cfg.device.trim())
-    }
+    } else if (launch.target?.device) argv.push('--device', launch.target.device)
+    argv.push(...engineArgs(launch, cfg))
     for (const extra of Array.isArray(cfg.extraArgs) ? cfg.extraArgs : []) {
       if (typeof extra === 'string' && extra.trim()) argv.push(extra.trim())
     }
 
     if (launch.hybrid) argv.splice(argv.indexOf('--n-gpu-layers'), 2)
-    argv.push(...engineArgs(launch, cfg))
     if (launch.mmproj && existsSync(launch.mmproj)) argv.push('--mmproj', launch.mmproj)
     // The effort levels only nudge the model with a sentence of prompt text it
     // is free to ignore; this flag is the one hard switch. It lives on the
@@ -326,6 +331,11 @@ export function createRuntime(
   async function launchOnce(state, model, budget) {
     const { id, port } = model
     if (closed) throw Error('插件已卸载')
+    const target = model.launch.target
+    if (budget?.error || (target?.id && target.id !== budget?.id))
+      throw Error(budget?.error || '启动设备已变化，请重试')
+    if (model.launch.engine !== 'tandem' && budget?.llama === false)
+      throw Error('当前 llama.cpp 未报告此设备，请切换设备或安装匹配版本')
     const binary = exe(model.launch.engine)
     if (!binary) throw Error('请先在「引擎」页下载安装对应的推理引擎')
     if (await probePort(port)) throw Error('端口 ' + port + ' 被占用')
@@ -336,6 +346,7 @@ export function createRuntime(
     try {
       logStart = fstatSync(fd).size
       proc = spawnServer(binary, args, {
+        env: deviceEnv(target),
         windowsHide: true,
         detached: true,
         stdio: ['ignore', fd, fd],
@@ -415,6 +426,28 @@ export function createRuntime(
               }
             }
           }
+          // The chat route must produce a complete visible stream, even when /health succeeds.
+          try {
+            await measure({
+              alias: id,
+              port,
+              key: model.lanAccess ? model.apiKey : undefined,
+              signal: entry.probe.signal,
+              prompt: 'Reply with just the word OK.',
+              limit: 32,
+              minOutput: 1,
+              allowUnknown: true,
+            })
+          } catch (cause) {
+            if (entry.cancel || closed) throw Error('启动已取消')
+            const error = Error('启动对话检查失败 · ' + cause.message)
+            if (cause.message === '显存不足') {
+              error.memoryFailure = true
+              rememberFailure(model, 'allocation')
+            }
+            throw error
+          }
+          if (entry.finished || entry.cancel || closed) throw Error(entry.message || '启动已取消')
           entry.logStart = fstatLog(logFile(id)) ?? logStart
           entry.phase = 'ready'
           entry.readyAt = Date.now()
@@ -466,6 +499,21 @@ export function createRuntime(
     launch,
     dispose,
     logs,
+    logSize(id, managed) {
+      try {
+        return statSync(managed ? join(storeDir, 'sessions', id, 'service.log') : logFile(id)).size
+      } catch {
+        return 0
+      }
+    },
+    logTime(id, managed) {
+      try {
+        return statSync(managed ? join(storeDir, 'sessions', id, 'service.log') : logFile(id))
+          .mtimeMs
+      } catch {
+        return 0
+      }
+    },
     cleanKey,
     get live() {
       return live

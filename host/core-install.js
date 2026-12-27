@@ -1,4 +1,6 @@
-import { nativeId, nativeBin } from './native.js'
+import { installMagnitude, magnitudeLocal } from './magnitude.js'
+import { deviceEnv } from './devices.js'
+import { binaryServer, nativeBin } from './native.js'
 import { commit, tokenizer } from './ninfer-assets.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -21,6 +23,7 @@ import { uv, download } from './core-releases.js'
 const exec = promisify(execFile)
 export const bin = {
   ...nativeBin,
+  magnitude: 'magnitude.exe',
   ninfer: 'native/ninfer-serve.exe',
   strata: 'strata.exe',
   poly: 'strata-poly.exe',
@@ -252,20 +255,33 @@ export async function install(id, rel, dir, cfg, job, get = download) {
     signal.throwIfAborted()
     const file = join(stage, cleanEntry(a.name))
     job.step(
-      nativeId(id)
+      binaryServer(id)
         ? a.name.startsWith('cudart-')
           ? '下载 CUDA 依赖'
           : '下载推理引擎'
         : '下载 ' + a.name,
       a.size,
     )
-    await get(a, file, signal, (n) => {
-      job.done = n
-    })
+    await cfg.transfers?.pace(0, signal)
+    await get(
+      get === download ? { ...a, resumeDir: dirname(dir) } : a,
+      file,
+      signal,
+      async (n, delta) => {
+        if (delta) await cfg.transfers?.pace(delta, signal)
+        job.done = n
+      },
+    )
     job.step('解压并检查文件')
     return file
   }
-  if (nativeId(id)) return installNative(id, rel, paths, stage, fetchFile, job)
+  if (id === 'magnitude') {
+    const archive = magnitudeLocal() ? null : await fetchFile(rel.files[0])
+    job.step(archive ? '校验并安装 Magnitude 命令行内核' : '通过官方命令更新 Magnitude')
+    await installMagnitude(stage, rel, archive, signal, unpack)
+    return {}
+  }
+  if (binaryServer(id)) return installNative(id, rel, paths, stage, fetchFile, job)
   const first = await fetchFile(rel.files[0])
   let libs = [dir]
   if (id === 'strata') {
@@ -305,7 +321,7 @@ export async function install(id, rel, dir, cfg, job, get = download) {
   ]) {
     if (!(await stat(file)).isFile()) throw Error('缺少引擎组件 ' + file)
   }
-  const env = envFor(dir, libs)
+  const env = deviceEnv(job.target, envFor(dir, libs))
   job.step('检查命令行服务')
   if (id === 'ninfer')
     await run(paths.python, ['-s', '-m', 'tools.convert', '--help'], dir, env, signal)
@@ -333,12 +349,20 @@ async function installNative(id, rel, paths, stage, fetchFile, job) {
       signal.throwIfAborted()
       if (!f.isFile()) continue
       const name = f.name
+      if (id === 'betelgeuse' && name.toLowerCase() === 'llama-cli-impl.dll') continue
       if (
         !/^[\w.-]+\.dll$/i.test(name) &&
         !(
           index === 0 &&
           (name === nativeBin[id] ||
-            name === 'llama-server.exe' ||
+            (id === 'tandem' && name === 'llama-server.exe') ||
+            (id === 'betelgeuse' &&
+              [
+                'AUTHORS',
+                'NVIDIA-EULA.txt',
+                'THIRD_PARTY_LICENSES',
+                'CONTRIBUTING-Inkling.md',
+              ].includes(name)) ||
             /^licen[cs]e[\w.-]*$/i.test(name))
         )
       )
@@ -362,7 +386,7 @@ async function installNative(id, rel, paths, stage, fetchFile, job) {
     try {
       const { stdout, stderr } = await exec(exe, [flag], {
         cwd: dir,
-        env: envFor(dir, [dir]),
+        env: deviceEnv(job.target, envFor(dir, [dir])),
         windowsHide: true,
         timeout: 45000,
         signal,
@@ -374,8 +398,19 @@ async function installNative(id, rel, paths, stage, fetchFile, job) {
       throw Error('引擎启动检查失败 · ' + (e.stderr?.trim() || e.message).slice(-220))
     }
   }
-  if (!(await verify('--help')).includes('--port')) throw Error('未检测到兼容的服务命令')
-  if (rel.files.length > 1 && !/CUDA\d+:/i.test(await verify('--list-devices')))
+  const help = await verify('--help')
+  if (
+    id === 'betelgeuse' &&
+    !['--alias', '--shard', '--cors-origins', '--no-webui', '--kv-host-mib', '--fit-target'].every(
+      (flag) => help.includes(flag),
+    )
+  )
+    throw Error('Betelgeuse 服务缺少必要启动选项')
+  if (!help.includes('--port')) throw Error('未检测到兼容的服务命令')
+  if (
+    (rel.files.length > 1 || id === 'betelgeuse') &&
+    !/CUDA\d+:/i.test(await verify('--list-devices'))
+  )
     throw Error('引擎未能识别 CUDA 显卡，请检查 NVIDIA 驱动')
   await rm(stage, { recursive: true, force: true })
   return { required, libs: [dir] }

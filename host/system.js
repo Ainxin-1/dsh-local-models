@@ -1,11 +1,13 @@
-import { cardMemory, nvidiaHardware } from './memory.js'
+import { amdDevices, nvidiaDevices } from './memory.js'
+import { engineDevices, inventory, selectHardware } from './devices.js'
 import { statSync, existsSync } from 'node:fs'
 import { readFile, readdir, stat } from 'node:fs/promises'
-import { freemem, homedir, totalmem } from 'node:os'
+import { freemem, homedir, totalmem, cpus } from 'node:os'
 import { delimiter, dirname, extname, join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { connect } from 'node:net'
 import { promisify } from 'node:util'
+import { fileRole, roleNames } from './model-files.js'
 const execFileAsync = promisify(execFile)
 const MODEL_EXTENSIONS = ['.gguf']
 async function listDrives() {
@@ -101,70 +103,179 @@ async function systemMemory() {
   return { totalMiB, freeMiB, usedMiB: totalMiB - freeMiB, sampledAt: Date.now() }
 }
 
-/** First `(B)` figure on the line carrying `label`, or null. */
-function pickBytes(text, label) {
-  const line = text.split('\n').find((row) => row.includes(label))
-  if (!line) return null
-  const match = /\(B\):\s*(\d+)/.exec(line)
-  return match ? Number.parseInt(match[1], 10) : null
+async function adapters() {
+  if (process.platform === 'win32') {
+    // The volatile video map lists active display adapters. Each additional output
+    // has its own subkey, so only read the primary one per adapter.
+    const raw = await runQuiet(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        String.raw`
+      [Console]::OutputEncoding=[Text.Encoding]::UTF8
+      $video=Get-ItemProperty -LiteralPath 'HKLM:\HARDWARE\DEVICEMAP\VIDEO'
+      $video.psobject.Properties | Where-Object { $_.Name -like '\Device\Video*' -and $_.Value -like '*\Control\Video\*\0000' } |
+        ForEach-Object { Get-ItemProperty -LiteralPath ($_.Value -replace '^\\Registry\\Machine','HKLM:') } |
+        Select-Object DriverDesc,MatchingDeviceId,'HardwareInformation.qwMemorySize' | ConvertTo-Json -Compress`,
+      ],
+      4500,
+    )
+    try {
+      return [JSON.parse(raw)]
+        .flat()
+        .filter((x) => x?.DriverDesc)
+        .map((x) => {
+          const bytes = x['HardwareInformation.qwMemorySize']
+          return {
+            name: x.DriverDesc,
+            id: x.MatchingDeviceId,
+            source: 'windows',
+            ...(bytes > 0 ? { totalMiB: bytes / 2 ** 20, memoryKind: 'dedicated' } : {}),
+          }
+        })
+    } catch {
+      return []
+    }
+  }
+  if (process.platform === 'linux') {
+    const raw = await runQuiet('lspci', ['-D'], 2000)
+    return raw.split('\n').flatMap((line) => {
+      const m = /^(\S+) (?:VGA compatible controller|3D controller|Display controller): (.+)/.exec(
+        line,
+      )
+      return m ? [{ id: m[1], bus: m[1], name: m[2], source: 'pci' }] : []
+    })
+  }
+  if (process.platform === 'darwin') {
+    const raw = await runQuiet('system_profiler', ['SPDisplaysDataType', '-json'], 5000)
+    try {
+      return JSON.parse(raw).SPDisplaysDataType.map((x) => ({
+        name: x.sppci_model || x._name,
+        id: x._name,
+        source: 'macOS',
+        memoryKind: process.arch === 'arm64' ? 'unified' : 'unknown',
+      }))
+    } catch {
+      return []
+    }
+  }
+  return []
 }
-
-/** AMD budget through rocm-smi; null when no AMD tooling answers. */
-async function detectAmdBudget(ramBudgetMiB) {
-  const vramText = await runQuiet('rocm-smi', ['--showmeminfo', 'vram'])
-  const gttText = await runQuiet('rocm-smi', ['--showmeminfo', 'gtt'])
-  if (!vramText && !gttText) return null
-  const total = pickBytes(vramText, 'VRAM Total Memory')
-  const used = pickBytes(vramText, 'VRAM Total Used Memory')
-  const dedicated = (total ?? 0) - (used ?? 0)
-  const MiB = 1024 ** 2
-  const card = cardMemory(
-    total / MiB,
-    used == null ? null : used / MiB,
-    used == null ? null : dedicated / MiB,
-  )
-  const shared =
-    (pickBytes(gttText, 'GTT Total Memory') ?? 0) -
-    (pickBytes(gttText, 'GTT Total Used Memory') ?? 0)
-  if (dedicated <= 0 && shared <= 0) return null
-  const productText = await runQuiet('rocm-smi', ['--showproductname'])
-  const model = /Card model:\s*(.+)/.exec(productText)?.[1]?.trim()
-  // On an integrated part the carve-out is a token 512 MiB and the real pool is
-  // GTT, which is the same RAM the kernel hands out — so the smaller of the two
-  // is the honest figure. Promising the sum would double-count.
-  const budgetMiB = Math.min(Math.round((dedicated + shared) / 1024 ** 2), ramBudgetMiB)
-  if (budgetMiB <= 0) return null
-  return {
-    vramMiB: budgetMiB,
-    ...card,
-    source: 'rocm-smi',
-    name: model ?? 'AMD GPU',
-    backend: shared > dedicated ? 'vulkan' : 'rocm',
+async function nvidiaCards() {
+  const query = async (fields) =>
+    runQuiet('nvidia-smi', ['--query-gpu=' + fields, '--format=csv,noheader,nounits'], 3000)
+  const fields = 'name,memory.total,memory.free,memory.used,uuid,driver_version'
+  const full = await query(fields + ',compute_cap,index,pci.bus_id')
+  if (full) return nvidiaDevices(full)
+  // Older drivers may reject the compute_cap field entirely.
+  return nvidiaDevices(await query(fields))
+}
+async function listDevices(path, uuid) {
+  if (!path) return []
+  try {
+    const { stdout, stderr } = await execFileAsync(path, ['--list-devices'], {
+      windowsHide: true,
+      // On Windows a cold CUDA driver took 9.8 s here, then 0.3 s warm.
+      // A five-second kill makes a usable device look unsupported.
+      timeout: process.platform === 'win32' ? 15000 : 5000,
+      env: uuid ? { ...process.env, CUDA_VISIBLE_DEVICES: uuid } : process.env,
+    })
+    return engineDevices(stdout + '\n' + stderr)
+  } catch {
+    return []
   }
 }
 
-/** Everything the budget engine needs to know about this machine. */
-async function detectHardware(cpuOnly = false) {
-  const ram = await systemMemory()
-  // Reserve 15% for the desktop and compute buffers only when planning a launch.
-  const ramBudgetMiB = Math.round(ram.freeMiB * 0.85)
-  if (!cpuOnly) {
-    const nvidia = await runQuiet('nvidia-smi', [
-      '--query-gpu=name,memory.total,memory.free,memory.used,uuid',
-      '--format=csv,noheader,nounits',
+export function createDetector(engines) {
+  let osCards,
+    osAt = 0,
+    cached,
+    key,
+    at = 0
+  return async (refresh = false) => {
+    if (!osCards || Date.now() - osAt > 60000) {
+      osAt = Date.now()
+      osCards = adapters()
+    }
+    const [ram, nvidia, amd, os] = await Promise.all([
+      systemMemory(),
+      nvidiaCards(),
+      runQuiet(
+        'rocm-smi',
+        ['--showmeminfo', 'vram', 'gtt', '--showproductname', '--showbus'],
+        3500,
+      ).then(amdDevices),
+      osCards,
     ])
-    const gpu = nvidiaHardware(nvidia) ?? (await detectAmdBudget(ramBudgetMiB))
-    if (gpu) return { ...gpu, ram }
+    const llama = engines?.exe(),
+      tandem = engines?.exe('tandem')
+    const next = JSON.stringify([
+      llama,
+      tandem,
+      nvidia.map((x) => [x.uuid, x.driver]),
+      os.map((x) => x.id),
+    ])
+    // Listing backends can create a short-lived GPU context. Reuse topology while polling.
+    if (!cached || key !== next || Date.now() - at > (nvidia.length ? 60000 : 5000) || refresh) {
+      key = next
+      at = Date.now()
+      cached = Promise.all(
+        [llama, tandem].map(async (path) => {
+          const rows = await listDevices(path)
+          const visible = {}
+          if (
+            path &&
+            process.env.CUDA_VISIBLE_DEVICES == null &&
+            nvidia.length > 1 &&
+            rows.some((d) => d.backend === 'cuda')
+          ) {
+            await Promise.all(
+              nvidia
+                .filter((x) => x.uuid)
+                .map(async (x) => {
+                  const isolated = await listDevices(path, x.uuid)
+                  visible[x.uuid] = isolated.some((d) => d.token === 'CUDA0' && d.name === x.name)
+                }),
+            )
+          }
+          return { rows, visible }
+        }),
+      )
+    }
+    const [main, hybrid] = await cached
+    const result = inventory({
+      ram,
+      nvidia: nvidia.map((d) => {
+        const masked = process.env.CUDA_VISIBLE_DEVICES != null
+        const restricted =
+          masked &&
+          (nvidia.filter((x) => x.name === d.name).length > 1 ||
+            (!main.rows.some((x) => x.backend === 'cuda' && x.name === d.name) &&
+              !hybrid.rows.some((x) => x.backend === 'cuda' && x.name === d.name)))
+        return {
+          ...d,
+          restricted,
+          visible: main.visible[d.uuid],
+          tandemVisible: hybrid.visible[d.uuid],
+        }
+      }),
+      amd,
+      adapters: os,
+      listed: main.rows,
+      tandem: hybrid.rows,
+      hasLlama: !!llama,
+      hasTandem: !!tandem,
+      unified: process.platform === 'darwin' && process.arch === 'arm64',
+    })
+    result.devices.find((d) => d.id === 'cpu').model = cpus()[0]?.model
+    return result
   }
-  return {
-    ram,
-    totalMiB: ram.totalMiB,
-    vramMiB: ramBudgetMiB,
-    freeMiB: ram.freeMiB,
-    source: 'system-ram',
-    name: 'CPU',
-    backend: 'cpu',
-  }
+}
+async function detectHardware(cpuOnly = false) {
+  const data = cpuOnly ? inventory({ ram: await systemMemory() }) : await createDetector()()
+  return selectHardware(data, { backend: cpuOnly ? 'cpu' : 'auto' })
 }
 async function readCmdline(pid) {
   try {
@@ -223,7 +334,7 @@ function resolveServerExe(cfg, storeDir) {
 function isModelFile(name) {
   return MODEL_EXTENSIONS.includes(extname(name).toLowerCase())
 }
-const browse = async (requested, directoriesOnly = false, basalt = false) => {
+const browse = async (requested, directoriesOnly = false, basalt = false, header) => {
   // No path: the root listing, i.e. drives on Windows.
   if (typeof requested !== 'string' || requested === '') {
     const roots =
@@ -258,6 +369,7 @@ const browse = async (requested, directoriesOnly = false, basalt = false) => {
 
   const dirs = []
   const files = []
+  const extras = []
   for (const entry of names) {
     // Dot-prefixed entries stay hidden; this browser is for picking models.
     if (entry.name.startsWith('.')) continue
@@ -275,7 +387,16 @@ const browse = async (requested, directoriesOnly = false, basalt = false) => {
       } catch {
         /* unreadable file still lists */
       }
-      files.push({ name: entry.name, path: full, kind: 'file', size })
+      const row = { name: entry.name, path: full, kind: 'file', size }
+      if (header && isModelFile(entry.name)) {
+        const info = await header(full).catch((e) => ({ error: e.message }))
+        const role = fileRole(entry.name, info)
+        if (role !== 'chat') {
+          extras.push({ ...row, role, reason: info.error || roleNames[role] })
+          continue
+        }
+      }
+      files.push(row)
     }
   }
 
@@ -290,6 +411,7 @@ const browse = async (requested, directoriesOnly = false, basalt = false) => {
     parent: parent === requested ? null : parent,
     home: homedir(),
     entries: [...dirs, ...files],
+    extras,
   }
 }
 

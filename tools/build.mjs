@@ -4,6 +4,16 @@ const { name } = JSON.parse(await readFile(new URL('../package.json', import.met
 const css = await readFile(new URL('../ui/panel.css', import.meta.url), 'utf8')
 const menu = await readFile(new URL('../ui/model-menu.css', import.meta.url), 'utf8')
 const jsx = await readFile(new URL('../ui/client.jsx', import.meta.url), 'utf8')
+const chat = await transform(
+  await readFile(new URL('../ui/local-chat.js', import.meta.url), 'utf8'),
+  {
+    format: 'iife',
+    globalName: 'localChat',
+    target: 'es2022',
+    charset: 'utf8',
+    legalComments: 'none',
+  },
+)
 const result = await transform(jsx, {
   loader: 'jsx',
   target: 'es2022',
@@ -18,6 +28,7 @@ await writeFile(
     `meta:()=>({stylesheets:{"ui/model-menu.css":{text:()=>${JSON.stringify(menu)}}}}),`,
     'factory(require){',
     'const css=' + JSON.stringify(css),
+    chat.code,
     result.code,
     'return plugin',
     '}})',

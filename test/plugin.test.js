@@ -5,11 +5,63 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { createService, apply } from '../index.js'
 import { openStore } from '../host/store.js'
 import { createMarket } from '../host/market.js'
 import { readGguf, kvBytesPerToken } from '../gguf.js'
 import { createPlanner } from '../host/planner.js'
+import { providerIdOf } from '../host/providers.js'
+import { suggestions } from '../host/catalog.js'
+
+test('Bonsai DFlash2 is download-only while the full MTP pack remains a main model', async (t) => {
+  const { dir, call } = fixture(t)
+  const draft = 'Ternary-Bonsai-2-9B-DFlash2-Q8_0.gguf'
+  const main = 'Ternary-Bonsai-2-9B-PQ2_0-MTP-Q8_0.gguf'
+  const files = [draft, main].map((file) => ({ file, bytes: 1024 }))
+  const rows = suggestions('prism-ml/Ternary-Bonsai-2-9B-gguf', files, { vramMiB: 8192 })
+  assert.equal(rows.find((x) => x.file === draft).deploy, false)
+  assert.equal(rows.find((x) => x.file === main).deploy, true)
+  for (const { file } of files) writeFileSync(join(dir, file), gguf())
+  const scan = await call('scan', { path: dir })
+  assert.match(scan.reasons.find((x) => x.path.endsWith(draft)).reason, /草稿/)
+  assert.equal(scan.rows.find((x) => x.path.endsWith(main)).quant, 'PQ2_0')
+  assert.match((await call('add', { path: join(dir, draft) })).error, /草稿/)
+  assert.equal((await call('add', { path: join(dir, main) })).ok, true)
+})
+
+test('download-only never registers a file, even if its GGUF header looks like a full model', async (t) => {
+  const { call } = fixture(t)
+  const bytes = gguf()
+  t.mock.method(globalThis, 'fetch', async () => new Response(bytes))
+  const transfer = await call('downloadFile', {
+    repo: 'owner/repo',
+    file: 'extra.gguf',
+    bytes: bytes.length,
+    downloadOnly: true,
+  })
+  assert.ok(transfer.ok, transfer.error)
+  for (let i = 0; i < 150 && (await call('market')).jobs[0].state !== 'done'; i++) await delay(10)
+  assert.equal((await call('market')).jobs[0].state, 'done')
+  assert.deepEqual(readFileSync(transfer.target), bytes)
+  assert.deepEqual((await call('list')).models, [])
+})
+
+test('projector pairing preserves family and version and refuses an ambiguous generic projector', async (t) => {
+  const dir = temp(t)
+  const path = join(dir, 'Ternary-Bonsai-2.5-27B-PTQ1_0.gguf')
+  const clip = gguf({ 'general.architecture': 'clip' })
+  writeFileSync(path, gguf())
+  writeFileSync(join(dir, 'Ternary-Bonsai-2-27B-mmproj-F16.gguf'), clip)
+  const planner = createPlanner({ backend: 'cpu', vramOverrideMiB: 8192, attachProjector: true })
+  const paired = async () => (await planner.inspect({ path })).plan.mmproj
+  assert.equal(await paired(), null)
+  const correct = join(dir, 'Ternary-Bonsai-2.5-27B-mmproj-F16.gguf')
+  writeFileSync(correct, clip)
+  assert.equal(await paired(), correct)
+  writeFileSync(join(dir, 'Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf'), clip)
+  assert.equal(await paired(), null)
+})
 
 function temp(t) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-lm-test-'))
@@ -90,6 +142,209 @@ test('shards must be complete and count toward the memory budget', async (t) => 
   writeFileSync(join(dir, 'model-00002-of-00002.gguf'), shard(1))
   const result = await planner.inspect({ path })
   assert.equal(result.plan.weightsBytes, shard(0).length + shard(1).length)
+})
+test('picker and scan separate non-chat files, explain skips and persist a chosen projector', async (t) => {
+  const { dir, path, call } = fixture(t)
+  writeFileSync(path, gguf({ 'qwen35.embedding_length': 256 }))
+  const projector = (size) =>
+    gguf({ 'general.architecture': 'clip', 'clip.embedding_length': size })
+  writeFileSync(join(dir, 'mmproj-a.gguf'), projector(256))
+  writeFileSync(join(dir, 'mmproj-b.gguf'), projector(256))
+  writeFileSync(join(dir, 'mmproj-wrong.gguf'), projector(512))
+  writeFileSync(join(dir, 'other.gguf'), gguf({ 'general.type': 'adapter' }))
+  writeFileSync(join(dir, 'bad.gguf'), 'not gguf')
+  writeFileSync(join(dir, 'x-00002-of-00002.gguf'), gguf({ 'split.no': 1 }))
+  const browse = await call('browse', { path: dir, models: true })
+  assert.deepEqual(
+    browse.entries.filter((x) => x.kind === 'file').map((x) => x.name),
+    ['test.gguf'],
+  )
+  assert.deepEqual(browse.extras.map((x) => x.role).sort(), [
+    'adapter',
+    'invalid',
+    'projector',
+    'projector',
+    'projector',
+    'shard',
+  ])
+  const scan = await call('scan', { path: dir })
+  assert.deepEqual(
+    scan.rows.map((x) => x.name),
+    ['test'],
+  )
+  assert.equal(scan.skipped, 6)
+  assert.equal(scan.reasons.length, 6)
+  assert.equal((await call('inspect', { path })).plan.mmproj, null)
+  for (const projectorName of ['mmproj-wrong.gguf', '../mmproj-b.gguf', 'other.gguf'])
+    assert.equal((await call('add', { path, attachProjector: true, projectorName })).ok, false)
+  const added = await call('add', { path, attachProjector: true, projectorName: 'mmproj-b.gguf' })
+  assert.ok(added.ok, added.error)
+  assert.match((await call('list')).models[0].launch.mmproj, /mmproj-b\.gguf$/)
+  assert.equal((await call('scan', { path: dir })).rows[0].id, added.id)
+})
+
+test('new session selects the exact running endpoint, preserves draft and default, refuses stale routes', async (t) => {
+  const dir = temp(t)
+  const name = 'Qwen3.5-9B-NVFP4.gguf'
+  const path = join(dir, name)
+  writeFileSync(path, gguf())
+  const target = { options: { id: 'llm-pi-ai', config: { providers: {} } } }
+  const editor = {
+    entries: () => [target],
+    edit: (row, fn) => {
+      row.options.config = fn(row.options.config, {})
+    },
+  }
+  const handlers = {}
+  const events = []
+  const cloud = Object.freeze({ provider: 'cloud', model: 'default' })
+  const routes = new Map([['draft', cloud]])
+  const workspace = {
+    path: dir,
+    sessionIds: ['draft'],
+  }
+  let created = 0
+  const services = {
+    configEditor: editor,
+    workspaceRegistry: { get: (key) => (key === 'work' ? workspace : null) },
+    sessionController: {
+      async create(opts) {
+        assert.deepEqual(opts, { workspaceId: 'work' })
+        const sessionId = 'fresh-' + ++created
+        workspace.sessionIds.unshift(sessionId)
+        return { sessionId }
+      },
+      selectModel: () => assert.fail('would change global default'),
+    },
+    agents: {
+      get: (id) => ({
+        model: {
+          select: (route) => routes.set(id, route),
+          current: () => routes.get(id) || cloud,
+        },
+      }),
+    },
+    llm: {
+      isModelInCatalog: (p, m) => target.options.config.providers[p]?.models[0].id === m,
+      resolveCallConfig: async (route) => route,
+    },
+  }
+  const ctx = {
+    get: (name) => services[name],
+    on: (name, handler) => {
+      handlers[name] = handler
+    },
+    emit: (...args) => events.push(args),
+  }
+  const server = `
+    const [port, id] = process.argv.slice(1)
+    require('node:http').createServer(async (req, res) => {
+      if (req.url === '/health') return res.end('OK')
+      if (req.url === '/v1/models') return res.end(JSON.stringify({data:[{id}]}))
+      if (req.url !== '/v1/chat/completions') return res.writeHead(404).end()
+      let data = ''
+      for await (const block of req) data += block
+      const input = JSON.parse(data)
+      if (input.model !== id) return res.writeHead(400).end()
+      if (input.messages.at(-1).content === 'route-test') return res.end(id + '@' + port)
+      res.end('data: '+JSON.stringify({choices:[{delta:{content:'OK'},finish_reason:'stop'}]})+'\\n\\n')
+    }).listen(Number(port),'127.0.0.1')
+  `
+  const init = () =>
+    createService(
+      ctx,
+      {
+        modelsDir: dir,
+        backend: 'cpu',
+        serverExe: process.execPath,
+        portStart: 24713,
+        vramOverrideMiB: 8192,
+        startupTimeoutMs: 5000,
+      },
+      {
+        spawnServer: (exe, args, options) =>
+          spawn(
+            exe,
+            ['-e', server, args[args.indexOf('--port') + 1], args[args.indexOf('--alias') + 1]],
+            options,
+          ),
+      },
+    )
+  let svc = init()
+  const call = (op, args) => svc.dispatch({ op, ...args })
+  const { id } = await call('add', { path })
+  t.after(async () => {
+    await call('stop', { id })
+    svc.dispose()
+  })
+  const key = providerIdOf({ id })
+  const profile = () => target.options.config.providers[key]
+  assert.equal(profile().models[0].name, 'Qwen3.5 9B')
+  const running = await call('start', { id })
+  assert.ok(running.ok, running.error)
+  assert.equal(profile().models[0].name, '运行中 · Qwen3.5 9B')
+  const args = { id, pid: running.pid, workspaceId: 'work' }
+  assert.equal((await call('beginChat', { ...args, pid: -1 })).ok, false)
+  const url = profile().baseURL
+  profile().baseURL = 'https://example.invalid'
+  assert.equal((await call('beginChat', args)).ok, false)
+  profile().baseURL = url
+  assert.equal(created, 0)
+  const chat = await call('beginChat', args)
+  assert.ok(chat.ok, chat.error)
+  assert.deepEqual(routes.get(chat.sessionId), { provider: key, model: id })
+  assert.equal(routes.get('draft'), cloud)
+  assert.deepEqual(workspace.sessionIds, [chat.sessionId, 'draft'])
+  let lastTurn = 0
+  services.agents.turnBoundaryOf = () => ({ openTurnStartSeq: null, lastTurn })
+  const resume = await call('beginChat', { ...args, draftId: chat.sessionId })
+  assert.equal(resume.sessionId, chat.sessionId)
+  assert.equal(created, 1)
+  lastTurn = 1
+  handlers['session/event']({ id: chat.sessionId }, { type: 'turn/start' })
+  assert.deepEqual(workspace.sessionIds, [chat.sessionId, 'draft'])
+  const next = await call('beginChat', { ...args, draftId: chat.sessionId })
+  assert.ok(next.ok, next.error)
+  assert.notEqual(next.sessionId, chat.sessionId)
+  lastTurn = 0
+  const mismatch = await call('beginChat', { ...args, draftId: 'draft' })
+  assert.ok(mismatch.ok, mismatch.error)
+  assert.notEqual(mismatch.sessionId, 'draft')
+  assert.equal(routes.get('draft'), cloud)
+  const send = (route) =>
+    Array.fromAsync(
+      handlers['llm/stream']({ ...route, sessionId: chat.sessionId }, async function* () {
+        const r = await fetch(
+          target.options.config.providers[route.provider].baseURL + '/chat/completions',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              model: route.model,
+              messages: [{ role: 'user', content: 'route-test' }],
+            }),
+          },
+        )
+        yield await r.text()
+      }),
+    )
+  assert.deepEqual(await send(routes.get(chat.sessionId)), [id + '@' + running.port])
+  await assert.rejects(send({ provider: key, model: 'different' }), /已变化/)
+  await call('stop', { id })
+  assert.equal(profile().models[0].name, 'Qwen3.5 9B')
+  assert.equal((await call('beginChat', args)).ok, false)
+  await assert.rejects(send(routes.get(chat.sessionId)), /未就绪/)
+  assert.ok(events.some(([event, p]) => event === 'llm/models-updated' && p === key))
+  const orphan = profile()
+  await call('remove', { id })
+  assert.equal(profile(), undefined)
+  const again = await call('add', { path })
+  assert.notEqual(again.id, id)
+  svc.dispose()
+  target.options.config.providers[key] = orphan
+  svc = init()
+  await svc.ready
+  assert.deepEqual(Object.keys(target.options.config.providers), [providerIdOf(again)])
+  assert.ok(existsSync(path))
 })
 test('corrupt stores cannot be mistaken for empty stores', (t) => {
   const dir = temp(t),
@@ -477,4 +732,222 @@ test('tandem-server is only considered for a supported CUDA MoE and the trusted 
     /tandem/,
   )
   await assert.rejects(planner.inspect({ path, kvType: 'pq2_0m' }, h), /PQ2_0M/)
+})
+
+test('first launch, legacy registry upgrades and reloads keep manual settings and other providers', async (t) => {
+  const dir = temp(t)
+  const path = realpathSync(dir)
+  const model = join(path, 'legacy.gguf')
+  writeFileSync(model, gguf())
+  const settings = { providers: { cloud: { models: [{ id: 'keep' }] } } }
+  const editor = {
+    entries: () => [{ options: { id: 'llm-pi-ai' } }],
+    edit: (_, f) => Object.assign(settings, f(settings)),
+  }
+  const init = () =>
+    createService({ get: () => editor }, { modelsDir: dir, backend: 'cpu', vramOverrideMiB: 8192 })
+  const empty = init()
+  await empty.ready
+  assert.deepEqual((await empty.dispatch({ op: 'list' })).models, [])
+  empty.dispose()
+  const original = {
+    id: 'm_old',
+    path: model,
+    name: 'legacy.gguf',
+    contextSize: 4096,
+    port: 19362,
+    kvType: 'q8_0',
+    threads: 3,
+    disableThinking: true,
+  }
+  openStore(dir).save({ models: [original], currentId: 'm_old', custom: { preserved: true } })
+  for (let i = 0; i < 2; i++) {
+    const service = init()
+    try {
+      await service.ready
+      const saved = openStore(dir).load()
+      for (const [k, v] of Object.entries(original)) assert.equal(saved.models[0][k], v)
+      assert.equal(saved.currentId, 'm_old')
+      assert.equal(saved.custom.preserved, true)
+      assert.equal(saved.models[0].wake, undefined)
+      assert.equal(settings.providers['local-m-old'].models[0].id, 'm_old')
+      assert.deepEqual(settings.providers.cloud, { models: [{ id: 'keep' }] })
+      if (!i)
+        assert(
+          (
+            await service.dispatch({
+              op: 'toolPolicy',
+              id: 'm_old',
+              names: ['read', 'read', 'mcp__docs'],
+            })
+          ).ok,
+        )
+      else assert.deepEqual(saved.models[0].preferredTools, ['read', 'mcp__docs'])
+    } finally {
+      service.dispose()
+    }
+  }
+})
+test('queued deployment waits for all shards, verifies once and selects only a passing engine', async (t) => {
+  const steps = []
+  const market = createMarket({}, temp(t), async (req) => {
+    steps.push(req.op)
+    if (req.op === 'add') assert.match(req.path, /00001-of-00002\.gguf$/)
+    if (req.op === 'compareCore') assert.equal(req.contextSize, 2048)
+    return { ok: true, id: 'm_first', report: { rows: [{ ok: true }] } }
+  })
+  t.after(() => market.dispose())
+  const bytes = gguf({ 'split.count': 2 })
+  const repo = 'test/two'
+  const parts = [1, 2].map((n) => ({
+    file: 'model-0000' + n + '-of-00002.gguf',
+    bytes: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  }))
+  t.mock.method(globalThis, 'fetch', async () => new Response(bytes))
+  await market.deploy({ repo, parts, engine: 'llama' })
+  for (let i = 0; i < 150 && !market.snapshot().jobs.every((j) => j.state === 'done'); i++)
+    await delay(10)
+  assert.deepEqual(steps, ['add', 'compareCore', 'setEngine'])
+  assert.equal(market.snapshot().jobs[0].error, '')
+  assert.equal(market.snapshot().jobs[1].verified, true)
+})
+test('model resumes only verified partials and starts over without a digest', async (t) => {
+  const { mkdirSync } = await import('node:fs')
+  const market = createMarket({}, temp(t), async () => ({ ok: true }))
+  t.after(() => market.dispose())
+  const dir = join(market.snapshot().downloadDir, 'test', 'resume')
+  mkdirSync(dir, { recursive: true })
+  const bytes = gguf()
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, { headers }) => {
+    calls.push(headers.range)
+    if (headers.range)
+      return new Response(bytes.subarray(20), {
+        status: 206,
+        headers: { 'Content-Range': 'bytes 20-' + (bytes.length - 1) + '/' + bytes.length },
+      })
+    return new Response(bytes)
+  })
+  for (const file of ['trusted.gguf', 'other.gguf']) {
+    writeFileSync(join(dir, file + '.part'), bytes.subarray(0, 20))
+    market.downloadFile({
+      repo: 'test/resume',
+      file,
+      bytes: bytes.length,
+      sha256:
+        file === 'trusted.gguf' ? createHash('sha256').update(bytes).digest('hex') : undefined,
+    })
+  }
+  for (let i = 0; i < 150 && !market.snapshot().jobs.every((j) => j.state === 'done'); i++)
+    await delay(10)
+  assert.deepEqual(calls, ['bytes=20-', undefined])
+  for (const job of market.snapshot().jobs) assert.deepEqual(readFileSync(job.target), bytes)
+})
+
+test('deployment waits for idle, retries failed verification without downloading again', async (t) => {
+  const dir = temp(t),
+    data = gguf()
+  let count = 0,
+    checks = 0,
+    selected = 0
+  const market = createMarket({}, dir, async (req) => {
+    if (req.op === 'add') return { ok: true, id: 'model' }
+    if (req.op === 'setEngine') {
+      selected++
+      return { ok: true }
+    }
+    checks++
+    if (checks === 1) return { ok: false, busy: true }
+    return { ok: true, report: { rows: [{ ok: checks >= 3 }] } }
+  })
+  t.after(() => market.dispose())
+  t.mock.method(globalThis, 'fetch', async () => {
+    count++
+    return new Response(data)
+  })
+  const repo = 'demo/gguf',
+    file = 'busy.gguf',
+    alias = repo + '/' + file
+  await market.deploy({ repo, parts: [{ file, bytes: data.length }], engine: 'llama' })
+  const waitFor = async (state) => {
+    for (let i = 0; i < 500; i++) {
+      if (market.snapshot().jobs[0]?.state === state) return
+      await delay(10)
+    }
+    assert.fail('expected ' + state + ' got ' + market.snapshot().jobs[0]?.state)
+  }
+  await waitFor('waiting')
+  await waitFor('verifyFailed')
+  market.retryVerification({ alias })
+  await waitFor('done')
+  assert.deepEqual([count, checks, selected], [1, 3, 1])
+})
+test('restart restores interrupted tasks and validates completed shards before resuming', async (t) => {
+  const { mkdirSync } = await import('node:fs')
+  const dir = temp(t),
+    repo = 'demo/gguf',
+    parts = [1, 2].map((i) => ({ file: 'm-0000' + i + '-of-00002.gguf' }))
+  const bytes = gguf({ 'split.count': 2 })
+  for (const part of parts)
+    Object.assign(part, {
+      bytes: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    })
+  let requests = 0
+  const start = () =>
+    createMarket({}, dir, async (req) => ({ ok: true, id: 'x', report: { rows: [{ ok: true }] } }))
+  let market = start()
+  const base = join(market.snapshot().downloadDir, repo)
+  mkdirSync(base, { recursive: true })
+  const first = join(base, parts[0].file)
+  writeFileSync(first, Buffer.alloc(bytes.length))
+  await assert.rejects(market.deploy({ repo, parts, engine: 'llama' }), /校验/)
+  writeFileSync(first, bytes)
+  writeFileSync(join(base, parts[1].file) + '.part', bytes.subarray(0, 64))
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    requests++
+    assert(url.includes('00002-of'))
+    assert.equal(opts.headers.range, 'bytes=64-')
+    return new Response(bytes.subarray(64), {
+      status: 206,
+      headers: { 'content-range': 'bytes 64-' + (bytes.length - 1) + '/' + bytes.length },
+    })
+  })
+  await market.deploy({ repo, parts, engine: 'llama' })
+  market.dispose()
+  await delay(30)
+  market = start()
+  t.after(() => market.dispose())
+  const job = market.snapshot().jobs[0]
+  assert.equal(job.state, 'cancelled')
+  market.downloadResume({ alias: job.alias })
+  for (let i = 0; i < 300 && market.snapshot().jobs[0].state !== 'done'; i++) await delay(10)
+  assert.equal(requests, 1)
+  assert.equal(market.snapshot().jobs[0].verified, true)
+  assert.deepEqual(readFileSync(first), bytes)
+})
+test('stream errors clear on recovery so a new port failure takes priority', async (t) => {
+  const handlers = {}
+  const { call, dir, path } = fixture(t, {
+    on: (name, f) => {
+      handlers[name] = f
+      return () => {}
+    },
+  })
+  const { id } = await call('add', { path })
+  const opts = { provider: 'local-' + id.replaceAll('_', '-'), model: id }
+  const send = (x) =>
+    Array.fromAsync(
+      handlers['llm/stream'](opts, async function* () {
+        yield x
+      }),
+    )
+  await send({ error: 'out of memory' })
+  assert.equal((await call('diagnose', { id })).issue.repair, 'auto')
+  writeFileSync(join(dir, 'server-' + id + '.log'), 'OOM out of memory\n')
+  await send({ content: 'OK' })
+  assert.equal((await call('diagnose', { id })).issue.repair, undefined)
+  writeFileSync(join(dir, 'server-' + id + '.log'), 'EADDRINUSE')
+  assert.equal((await call('diagnose', { id })).issue.repair, 'port')
 })

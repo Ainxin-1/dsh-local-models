@@ -140,7 +140,7 @@ export function classify(arch) {
  *   reports a message instead of aborting a directory scan.
  */
 
-export async function readGguf(path) {
+export async function readGguf(path, { includeScales = false } = {}) {
   const started = performance.now()
   let fh
   try {
@@ -161,7 +161,7 @@ export async function readGguf(path) {
       }
       buf = next
       try {
-        return parse(new Reader(buf), path, info, started)
+        return parse(new Reader(buf), path, info, started, includeScales)
       } catch (err) {
         if (err !== MORE) throw err
       }
@@ -172,7 +172,7 @@ export async function readGguf(path) {
     await fh?.close().catch(() => {})
   }
 }
-function parse(r, path, info, started) {
+function parse(r, path, info, started, includeScales) {
   if (r.uint32() !== 0x46554747) throw Error('不是 GGUF 文件')
   const version = r.uint32()
   if (version !== 2 && version !== 3) throw Error('不支持 GGUF v' + version)
@@ -212,6 +212,9 @@ function parse(r, path, info, started) {
   //
   // Reading the tensor table costs names plus 32 bytes each; a 866-tensor file
   // is tens of milliseconds, against the ~400 ms the tensors themselves take.
+  const tensorTypes = new Set()
+  const nvfp4 = [],
+    scales = new Set()
   let hasDraftHead = false
   let draftHeadBlock = null
   for (let i = 0; i < tensorCount; i += 1) {
@@ -219,7 +222,12 @@ function parse(r, path, info, started) {
     const dims = r.uint32()
     if (dims > 4) throw new Error('张量维度异常')
     for (let d = 0; d < dims; d += 1) r.u64()
-    r.uint32() // element type
+    const type = r.uint32()
+    tensorTypes.add(type)
+    if (includeScales) {
+      if (type === 40 && name.endsWith('.weight')) nvfp4.push(name.slice(0, -7) + '.scale')
+      if (name.endsWith('.scale')) scales.add(name)
+    }
     r.u64() // offset within the data section
     if (!hasDraftHead) {
       const match = /^blk\.(\d+)\.(?:nextn|mtp)\./.exec(name)
@@ -236,6 +244,17 @@ function parse(r, path, info, started) {
     sizeBytes: info.size,
     version,
     tensorCount,
+    tensorTypes: [...tensorTypes],
+    ...(includeScales
+      ? {
+          nvfp4,
+          scales,
+          legacyQuant:
+            meta['general.file_type'] === 15 &&
+            meta['general.quantization_version'] === 2 &&
+            meta['quantize.imatrix.entries_count'] > 0,
+        }
+      : {}),
     metadataCount: kvCount,
     architecture: arch,
     role: meta['general.type'] === 'adapter' ? 'adapter' : classify(arch),

@@ -182,104 +182,17 @@ find_profile() {
 
 # ---- package.json 读写（用 node，避免依赖 jq）-------------------------
 
-patch_package_json() {
-  local file="$1" action="$2" spec="$3"
-  node - "$file" "$action" "$PLUGIN_NAME" "$spec" <<"NODE"
-const fs = require("node:fs")
-const [file, action, name, spec] = process.argv.slice(2)
-const raw = fs.readFileSync(file, "utf8")
-const pkg = JSON.parse(raw)
-const toPosix = (p) => p.replace(/\\/g, "/")
-
-pkg.dependencies = pkg.dependencies || {}
-pkg.dsh = pkg.dsh || {}
-pkg.dsh.profile = pkg.dsh.profile || {}
-const bundles = new Set(pkg.dsh.profile.bundles || [])
-
-if (action === "install") {
-  pkg.dependencies[name] = "link:" + toPosix(spec)
-  bundles.add(name)
-} else {
-  delete pkg.dependencies[name]
-  bundles.delete(name)
-}
-pkg.dsh.profile.bundles = [...bundles]
-
-// Keep the file diffable: two spaces, trailing newline, no reordering beyond
-// what was already there.
-fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n")
-process.stdout.write((action === "install" ? "added " : "removed ") + name + "\n")
-NODE
+profile_edit() {
+  local profile="$1" action="$2" phase="$3" server="$4"
+  node "$SCRIPT_DIR/tools/profile.mjs" "$(to_node_path "$profile")" "$action" "$phase" "$(to_node_path "$PLUGIN_DIR")" "$pm" "$server" "$BACKEND"
 }
 
-package_has_plugin() {
-  node - "$1" "$PLUGIN_NAME" <<"NODE"
-const fs = require("node:fs")
-const [file, name] = process.argv.slice(2)
-const pkg = JSON.parse(fs.readFileSync(file, "utf8"))
-const inDeps = Boolean(pkg.dependencies && pkg.dependencies[name])
-const inBundles = Boolean(pkg.dsh?.profile?.bundles?.includes(name))
-process.exit(inDeps && inBundles ? 0 : 1)
-NODE
-}
-
-# ---- 配置层（cordis.patch.yml）---------------------------------------
-
-MARKER="# >>> dsh-local-models installer <<<"
-MARKER_END="# <<< dsh-local-models installer <<<"
-
-write_patch_block() {
-  local file="$1" server="$2"
-  node - "$file" "$MARKER" "$MARKER_END" "$PLUGIN_NAME" "$server" "$OS" "$BACKEND" <<"NODE"
-const fs = require("node:fs")
-const [file, begin, end, name, server, os, backend] = process.argv.slice(2)
-const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""
-
-// Replace only our own block: the rest of the file belongs to the user.
-const strip = (text) => {
-  const start = text.indexOf(begin)
-  if (start === -1) return text
-  const stop = text.indexOf(end, start)
-  if (stop === -1) return text.slice(0, start)
-  return text.slice(0, start) + text.slice(stop + end.length)
-}
-
-const base = strip(current).replace(/\n+$/, "")
-const lines = [
-  begin,
-  "# 由 install.sh 维护，重跑会覆盖这一段；其余内容不受影响。",
-  "- id: " + name,
-  "  config:",
-  "    modelsDir: local-models",
-  server ? "    serverExe: " + JSON.stringify(server) : "    serverExe: \"\"",
-  "    portStart: 8200",
-  "    threads: 8",
-  backend === "cpu" ? "    backend: cpu" : "    backend: auto",
-  "    vramOverrideMiB: 0",
-  "    extraArgs: []",
-  "    attachProjector: true",
-  "    autoStart: false",
-  end,
-]
-fs.writeFileSync(file, (base ? base + "\n\n" : "") + lines.join("\n") + "\n")
-process.stdout.write("patched " + file + "\n")
-NODE
-}
-
-remove_patch_block() {
-  local file="$1"
-  [ -f "$file" ] || return 0
-  node - "$file" "$MARKER" "$MARKER_END" <<"NODE"
-const fs = require("node:fs")
-const [file, begin, end] = process.argv.slice(2)
-const text = fs.readFileSync(file, "utf8")
-const start = text.indexOf(begin)
-if (start === -1) process.exit(0)
-const stop = text.indexOf(end, start)
-const head = stop === -1 ? text.slice(0, start) : text.slice(0, start) + text.slice(stop + end.length)
-fs.writeFileSync(file, head.replace(/\n+$/, "") + "\n")
-process.stdout.write("removed block from " + file + "\n")
-NODE
+select_pm() {
+  pm=pnpm
+  if ! have pnpm && [ "$SKIP_DEPS" = 0 ]; then
+    have npm || die "需要 pnpm 或 npm" 2
+    pm=npm
+  fi
 }
 
 # ---- 二进制定位与安装 ------------------------------------------------
@@ -666,8 +579,9 @@ run_install() {
   profile=$(find_profile) || die "在 $DSH_HOME 下找不到 DSH profile（可用 --profile 指定）" 2
   local pkg="$profile/package.json"
   local patchfile="$profile/cordis.patch.yml"
-  local stamp
-  stamp=$(date +%Y%m%dT%H%M%S)
+  local pm
+  select_pm
+  profile_edit "$profile" install check ""
   ok "profile：$profile"
   confirm "将把 $PLUGIN_NAME link 到 $profile 并写入配置层，继续？" || { say "已取消"; exit 0; }
 
@@ -688,38 +602,12 @@ run_install() {
     server="$(managed_server || true)"
   fi
 
-  # 2) 插件 link 进 profile
-  if package_has_plugin "$pkg"; then
-    ok "package.json 已包含 $PLUGIN_NAME"
+  if [ "$DRY_RUN" = 1 ]; then
+    say "[dry-run] $pm 注册 $PLUGIN_DIR，serverExe=$server"
   else
-    run cp -a -- "$pkg" "$pkg.bak-$stamp"
-    say "写入依赖与 bundles"
-    if [ "$DRY_RUN" = 0 ]; then
-      patch_package_json "$pkg" install "$PLUGIN_DIR"
-    else
-      printf "    [dry-run] add link:%s\n" "$(to_node_path "$PLUGIN_DIR")"
-    fi
+    profile_edit "$profile" install write "$server"
   fi
-
-  # 3) 配置层
-  if [ -f "$patchfile" ] && ! grep -q "$MARKER" "$patchfile"; then
-    run cp -a -- "$patchfile" "$patchfile.bak-$stamp"
-  fi
-  say "写入配置层 $patchfile"
-  if [ "$DRY_RUN" = 0 ]; then
-    write_patch_block "$patchfile" "$server"
-  else
-    printf "    [dry-run] serverExe=%s\n" "${server:-<自动查找>}"
-  fi
-
-  # 4) 依赖安装
-  if [ "$SKIP_DEPS" = 1 ]; then
-    warn "已跳过 pnpm/npm install（--skip-deps）"
-  else
-    local pm="pnpm"
-    have pnpm || pm="npm"
-    have "$pm" || die "需要 pnpm 或 npm 完成 link 安装" 2
-    say "在 profile 里执行 $pm install"
+  if [ "$SKIP_DEPS" = 0 ]; then
     ( cd -- "$profile" && run "$pm" install ) || die "$pm install 失败" 3
   fi
 
@@ -747,12 +635,10 @@ run_uninstall() {
   profile=$(find_profile) || die "找不到 profile" 2
   local pkg="$profile/package.json"
   say "从 $profile 移除 $PLUGIN_NAME"
-  if package_has_plugin "$pkg"; then
-    [ "$DRY_RUN" = 1 ] || patch_package_json "$pkg" uninstall ""
-  fi
-  [ "$DRY_RUN" = 1 ] || remove_patch_block "$profile/cordis.patch.yml"
-  local pm="pnpm"
-  have pnpm || pm="npm"
+  local pm
+  select_pm
+  profile_edit "$profile" uninstall check ""
+  [ "$DRY_RUN" = 1 ] || profile_edit "$profile" uninstall write ""
   if have "$pm" && [ "$SKIP_DEPS" = 0 ]; then
     ( cd -- "$profile" && run "$pm" install ) || warn "$pm install 失败，请手动检查"
   fi

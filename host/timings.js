@@ -1,3 +1,57 @@
+// Observe only the first ordinary request in a turn. Keep a bounded set of
+// numeric samples in memory. The session key is discarded at stream start.
+export function chatTimings(now = Date.now) {
+  const starts = new Map()
+  const samples = new Map()
+  function event(id, event) {
+    if (event.type === 'turn/start') starts.set(id, { at: now(), turn: event.data?.turn })
+    if (event.type === 'turn/end') starts.delete(id)
+  }
+  function begin(opts, id, engine) {
+    const start = starts.get(opts.sessionId)
+    if (!start || opts.purpose) return
+    starts.delete(opts.sessionId)
+    const sent = now()
+    const row = {
+      turn: start.turn,
+      engine,
+      prepareMs: sent - start.at,
+      tools: opts.tools?.length || 0,
+      systemChars: opts.system?.length || 0,
+    }
+    for (const message of opts.messages || []) {
+      if (message.role !== 'system') continue
+      if (typeof message.content === 'string') row.systemChars += message.content.length
+      else if (Array.isArray(message.content))
+        for (const block of message.content) row.systemChars += block.text?.length || 0
+    }
+    let first, last
+    return {
+      observe(chunk) {
+        if (chunk?.type === 'text-delta' && chunk.text) {
+          last = now()
+          first ??= last
+        }
+        if (chunk?.type === 'usage' && chunk.usage) {
+          const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = chunk.usage
+          if (Number.isFinite(inputTokens))
+            row.input = inputTokens + (cacheReadTokens || 0) + (cacheWriteTokens || 0)
+          if (Number.isFinite(cacheReadTokens)) row.cached = cacheReadTokens
+          if (Number.isFinite(outputTokens)) row.output = outputTokens
+        }
+      },
+      finish() {
+        if (first == null) return
+        row.firstMs = first - sent
+        row.generationMs = last - first
+        row.at = now()
+        samples.set(id, [row, ...(samples.get(id) || [])].slice(0, 4))
+      },
+    }
+  }
+  return { event, begin, recent: (id) => samples.get(id), remove: (id) => samples.delete(id) }
+}
+
 // Parse only aggregate server timings. Never retain prompt or reply text.
 export function latestTiming(log) {
   const pending = new Map()
@@ -20,9 +74,20 @@ export function latestTiming(log) {
   return last
 }
 
-export async function measure({ port, alias, key, signal, prompt, limit = 96, wallOnly = false }) {
+export async function measure({
+  port,
+  alias,
+  key,
+  signal,
+  prompt,
+  limit = 96,
+  wallOnly = false,
+  allowUnknown = false,
+  minOutput = 4,
+  prefix = '/v1',
+}) {
   const start = performance.now()
-  const r = await fetch('http://127.0.0.1:' + port + '/v1/chat/completions', {
+  const r = await fetch('http://127.0.0.1:' + port + prefix + '/chat/completions', {
     method: 'POST',
     redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(65000)]),
@@ -42,8 +107,16 @@ export async function measure({ port, alias, key, signal, prompt, limit = 96, wa
     }),
   })
   if (!r.ok) {
-    await r.body?.cancel()
-    throw Error('本地测速请求失败 HTTP ' + r.status)
+    const reader = r.body?.getReader()
+    let error = ''
+    try {
+      if (reader) error = new TextDecoder().decode((await reader.read()).value?.subarray(0, 4096))
+    } finally {
+      await reader?.cancel().catch(() => {})
+    }
+    if (/out of (?:device |gpu |host )?memory|cudaMalloc|failed to allocate|显存不足/i.test(error))
+      throw Error('显存不足')
+    throw Error('本地对话请求失败 HTTP ' + r.status)
   }
   let firstMs,
     lastMs,
@@ -81,6 +154,7 @@ export async function measure({ port, alias, key, signal, prompt, limit = 96, wa
     }
   }
   if (!firstMs || !text.trim() || (!done && !finish)) throw Error('未收到完整的可见回复')
+  if (/\uFFFD|[\x00-\x08\x0e-\x1f]|(\S{4,})\1{7}/.test(text)) throw Error('回复乱码或重复')
   if (wallOnly) timing = undefined
   const output = timing?.predicted_n ?? usage?.completion_tokens
   const input = timing?.prompt_n ?? usage?.prompt_tokens
@@ -88,11 +162,15 @@ export async function measure({ port, alias, key, signal, prompt, limit = 96, wa
   const tps =
     timing?.predicted_per_second ?? ((output - 1) * 1000) / Math.max(1, duration - firstMs)
   const pp = timing?.prompt_per_second ?? (input * 1000) / firstMs
-  if (![tps, pp, firstMs, output, input].every((x) => Number.isFinite(x) && x > 0) || output < 4)
+  if (
+    (!allowUnknown &&
+      ![tps, pp, firstMs, output, input].every((x) => Number.isFinite(x) && x > 0)) ||
+    (output != null && output < minOutput)
+  )
     throw Error('有效测速数据不足')
   return {
-    tps,
-    pp,
+    tps: Number.isFinite(tps) && tps > 0 && (!wallOnly || lastMs - firstMs >= 1) ? tps : null,
+    pp: Number.isFinite(pp) && pp > 0 ? pp : null,
     firstMs,
     output,
     input,
@@ -122,9 +200,9 @@ export async function sample(opts, step) {
     step(i ? '长输入与检索' : '代码生成')
     const v = await measure({ ...opts, prompt })
     if (
-      v.output < 20 ||
+      (v.output == null ? v.text.length < 40 : v.output < 20) ||
       !(i ? /RIVER-731/i : /def\s+dedupe\s*\(/).test(v.text) ||
-      /(\S{4,})\1{7}/.test(v.text)
+      /\uFFFD|[\x00-\x08\x0e-\x1f]|(\S{4,})\1{7}/.test(v.text)
     )
       throw Error((i ? '检索' : '代码') + '输出校验未通过')
     result.push(v)
@@ -134,12 +212,14 @@ export async function sample(opts, step) {
     ok: true,
     pp: b.pp,
     firstMs: b.firstMs,
-    tps: (a.output + b.output) / (a.output / a.tps + b.output / b.tps),
+    tps: a.tps && b.tps ? (a.output + b.output) / (a.output / a.tps + b.output / b.tps) : null,
     shortFirstMs: a.firstMs,
     estimated: a.estimated || b.estimated,
     input: b.input,
     quality: 3,
     unstable:
-      b.firstMs > 30000 || b.tps < 2 || b.pp < Math.min(28800, opts.contextSize * 0.75) / 240,
+      b.firstMs > 30000 ||
+      (b.tps != null && b.tps < 2) ||
+      (b.pp != null && b.pp < Math.min(28800, opts.contextSize * 0.75) / 240),
   }
 }

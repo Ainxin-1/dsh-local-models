@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chooseEngine, coreWindow, modelEngines } from '../host/model-engines.js'
+import { launchAutomatic, chooseEngine, coreWindow, modelEngines } from '../host/model-engines.js'
 import { signature } from '../host/engines.js'
 import { createService } from '../index.js'
 
@@ -65,9 +65,9 @@ test('model picker filters incompatible, missing and blocked engines and remembe
 })
 test('managed windows are isolated and bounded, no promotion to 256K', () => {
   const m = example()
-  assert.equal(coreWindow(m, 'ninfer'), 65536)
+  assert.equal(coreWindow(m, 'ninfer'), 32768)
   m.contextSize = 262144
-  assert.equal(coreWindow(m, 'ninfer'), 65536)
+  assert.equal(coreWindow(m, 'ninfer'), 32768)
   m.coreWindows = { ninfer: 32768 }
   assert.equal(coreWindow(m, 'ninfer'), 32768)
   assert.equal(coreWindow(m, 'strata'), 8192)
@@ -100,6 +100,42 @@ test('native profiles restore tuning independently, failed switch leaves origina
   await chooseEngine(m, 'tandem', available, plan)
   assert.equal(m.contextSize, 8192)
   await assert.rejects(chooseEngine({ ...m, runtime: { pid: 1 } }, 'llama', available, plan))
+})
+test('switch preview uses released capacity, not the previous low-memory launch', async () => {
+  const m = example()
+  m.launch.budgetMiB = 128
+  m.sizeBytes = 5 * 1024 ** 3
+  await chooseEngine(m, 'ninfer', available, null, { vramMiB: 8000 })
+  assert.equal(m.preferredCore, 'ninfer')
+  assert.equal(m.contextSize, 65536)
+})
+test('managed auto retries only confirmed memory failures, after draining and without editing manual windows', async () => {
+  const choice = { window: 32768, allowed: [2048, 4096, 8192, 16384, 32768, 65536] }
+  const attempts = []
+  const run = async (n) => {
+    attempts.push(n)
+    if (n > 8192) throw Object.assign(Error('memory'), { memoryFailure: true })
+    return { ok: true }
+  }
+  const drain = async () => attempts.push('closed')
+  const result = await launchAutomatic(choice, null, run, drain)
+  assert.match(result.warning, /8K/)
+  assert.deepEqual(attempts, [32768, 'closed', 16384, 'closed', 8192])
+  attempts.length = 0
+  await assert.rejects(launchAutomatic(choice, 32768, run, drain), /memory/)
+  await assert.rejects(
+    launchAutomatic(
+      choice,
+      null,
+      async () => {
+        throw Error('cancelled')
+      },
+      drain,
+    ),
+    /cancelled/,
+  )
+  assert.deepEqual(attempts, [32768])
+  assert.equal(choice.window, 32768)
 })
 test('unrelated tandem installations do not invalidate Bonsai tuning', () => {
   const key = (path) =>
@@ -140,6 +176,17 @@ test('Basalt models use normal import and per-model settings without GGUF parsin
   assert.equal(stored.models[0].preferredCore, 'basalt')
   assert.equal(stored.models[0].coreWindows.basalt, 4096)
   assert.equal((await run('start', { id })).ok, false)
+  const stale = await run('launchSelected', {
+    id,
+    engine: 'basalt',
+    expected: { id, pid: 123, engine: 'llama' },
+  })
+  assert.match(stale.error, /运行状态已变化/)
+  assert.equal((await run('launchSelected', { id, engine: 'llama', expected: null })).ok, false)
+  assert.equal(
+    JSON.parse(await readFile(join(dir, 'models.json'))).models[0].preferredCore,
+    'basalt',
+  )
   assert((await run('remove', { id })).ok)
   assert.equal(await readFile(path, 'utf8'), 'dummy model')
 })

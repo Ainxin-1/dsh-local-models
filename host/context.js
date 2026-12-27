@@ -40,7 +40,8 @@ export function withLocalPolicies(base, routes) {
 const promptWindow = (window) => Math.min(window, 65536)
 // Estimate just the serialized declarations, never the implementation objects.
 // Prefer built-in tools. Keep ordering and the unmodified schemas of survivors.
-export function fitTools(tools, window) {
+export function fitTools(tools, window, preferred = []) {
+  const pins = new Set(preferred)
   if (!tools?.length) return tools
   const budget = Math.floor(promptWindow(window) * 0.675)
   let bytes = 0
@@ -52,10 +53,13 @@ export function fitTools(tools, window) {
   if (bytes <= budget) return tools
   const exclude = new Set()
   for (const row of costs.sort(
-    (a, b) => Number(b.external) - Number(a.external) || b.size - a.size,
+    (a, b) =>
+      Number(pins.has(a.name)) - Number(pins.has(b.name)) ||
+      Number(b.external) - Number(a.external) ||
+      b.size - a.size,
   )) {
     if (bytes <= budget) break
-    if (row.name === 'run_code') continue
+    if (row.name === 'run_code' && row.size <= budget) continue
     exclude.add(row.name)
     bytes -= row.size
   }
@@ -65,7 +69,7 @@ export function fitTools(tools, window) {
 // Presets own isolated compaction services, including retained revisions of an
 // existing conversation. The desktop's top-level configEditor entry is inactive.
 // Adapt each live instance only, without persisting or replacing any preset.
-export function localContexts(ctx) {
+export function localContexts(ctx, onStatus = () => {}, policy = () => []) {
   const routes = new Map()
   const engines = new Map()
   const masks = new Map()
@@ -86,7 +90,7 @@ export function localContexts(ctx) {
       const project = function (agent, header, ...args) {
         const route = routes.get(key(header?.config))
         if (route && header?.tools) {
-          const tools = fitTools(header.tools, route.window)
+          const tools = fitTools(header.tools, route.window, policy(route))
           if (tools !== header.tools) header = { ...header, tools }
         }
         return check.call(this, agent, header, ...args)
@@ -120,9 +124,9 @@ export function localContexts(ctx) {
     masks.delete(agent)
     mask?.remove()
   }
-  function prepare(agent) {
+  function prepare(agent, selection = agent.model?.current?.()) {
     if (disposed) return
-    const route = routes.get(key(agent.model?.current?.()))
+    const route = routes.get(key(selection))
     if (!route) return clear(agent)
     const registry = ctx.get('agentPresets')
     const engine = registry?.serviceFor?.(agent, 'compaction') ?? agent.ctx?.get?.('compaction')
@@ -132,7 +136,7 @@ export function localContexts(ctx) {
     const tools = agent.ctx?.get?.('tools')
     if (!tools?.getAll || !tools.restrict) return
     const all = tools.getAll(agent)
-    const keep = fitTools(all, route.window)
+    const keep = fitTools(all, route.window, policy(route))
     if (keep === all) return
     const kept = new Set(keep.map((row) => row.name))
     const deny = all.map((row) => row.name).filter((name) => !kept.has(name))
@@ -157,15 +161,20 @@ export function localContexts(ctx) {
   }
   // Both events precede ToolStep.capture. Restrictions are scoped to this
   // agent and released between turns and before it moves to a cloud model.
-  listen('agent/status', ({ agent, status }) =>
-    status === 'running' ? prepare(agent) : clear(agent),
-  )
+  listen('agent/status', ({ agent, status }) => {
+    onStatus(agent, status === 'running')
+    return status === 'running' ? prepare(agent) : clear(agent)
+  })
   listen('agent/inbox/claimed', ({ agent }) => prepare(agent))
-  listen('agent/disposed', ({ agent }) => clear(agent))
+  listen('agent/disposed', ({ agent }) => {
+    onStatus(agent, false)
+    clear(agent)
+  })
   if (ctx.on) {
     const remove = ctx.on(
       'agent/pre-step',
       async ({ agent, modelSelection }, next) => {
+        if (modelSelection?.provider) prepare(agent, modelSelection)
         const decision = await next()
         const route = routes.get(key(modelSelection))
         return route ? localCatalog(decision, agent.session, route.window) : decision

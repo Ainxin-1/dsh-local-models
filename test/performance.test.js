@@ -56,7 +56,7 @@ test('PQ2_0M is 36 bytes per 128 elements. Draft window is bounded by actual con
   assert.equal(engineArgs({ ...opt, hasDraftHead: false }, {}).includes('--spec-type'), false)
   assert.deepEqual(
     engineArgs({ speculative: true, hasDraftHead: true }, { speculativeDrafts: 1 }),
-    ['--spec-type', 'draft-mtp,ngram-mod', '--spec-draft-n-max', '1'],
+    ['--parallel', '1', '--spec-type', 'draft-mtp,ngram-mod', '--spec-draft-n-max', '1'],
   )
   assert(!parseHelp('draft-mtp q4_0').pq)
   assert(parseHelp(' --spec-draft-window N\n pq2_0m').pq)

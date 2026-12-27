@@ -6,12 +6,14 @@ ul > li:has(> div > span > button[aria-label*='本地模型 (local-m-']) {
 
 /* DSH renders one section per endpoint. Keep the first matching heading
    after search, and retain the native selection and keyboard handling. */
-[role='menu'] > [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_'])
-  + [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_']) {
+[role='menu']
+  > [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id])
+  + [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id]) {
   margin-top: 0;
 }
-[role='menu'] > [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_'])
-  + [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id^='m_'])
+[role='menu']
+  > [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id])
+  + [data-menu-group]:has([data-provider-id^='local-m-'][data-model-id])
   > [data-menu-group-heading] {
   display: none;
 }

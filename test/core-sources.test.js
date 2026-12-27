@@ -169,3 +169,18 @@ test('a stalled mirror fails over without aborting the user request', async (t) 
   await pending
   assert.deepEqual(hosts, [first, second])
 })
+
+test('engine archives resume only with a pinned checksum and exact byte range', async (t) => {
+  const out = await output(t)
+  const dir = join(out, '..')
+  const partial = join(dir, '.' + file.sha + '.part')
+  await writeFile(partial, 'go')
+  const calls = mock(t, (_, n, init) => {
+    assert.equal(init.headers.Range, 'bytes=2-')
+    return new Response('od', { status: 206, headers: { 'content-range': 'bytes 2-3/4' } })
+  })
+  await download({ ...file, resumeDir: dir }, out, signal, () => {})
+  assert.equal(calls.length, 1)
+  assert.deepEqual(await readFile(out), data)
+  await assert.rejects(readFile(partial), { code: 'ENOENT' })
+})

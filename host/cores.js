@@ -1,35 +1,37 @@
+import { magnitudePaths, magnitudeLocal, magnitudeBlocked } from './magnitude.js'
 import { join, isAbsolute, dirname } from 'node:path'
 import { readFileSync, existsSync } from 'node:fs'
 import { mkdtemp, mkdir, rm, statfs } from 'node:fs/promises'
 import { downloadDirectory } from './download-directory.js'
 import { atomicWrite } from './store.js'
-import { runQuiet } from './system.js'
+import { detectHardware } from './system.js'
 import { catalog, ids, release } from './core-releases.js'
 import { install, layout, cudaDir } from './core-install.js'
 
-import { nativeId, nativePath, backend } from './native.js'
+import { binaryServer, nativeId, nativePath, backend } from './native.js'
 import { createEngines } from './engines.js'
 import { pinned } from './native-assets.js'
+import { compatible as supportsBetelgeuse } from './betelgeuse.js'
 import { compatible, convert, copyInfo } from './ninfer.js'
 import { bundledRelease, tokenizer } from './ninfer-assets.js'
+export function gpuProfile(hw, platform = process.platform, arch = process.arch) {
+  if (platform !== 'win32' || arch !== 'x64')
+    return { id: hw.id, error: '自动安装目前支持 Windows x64', unsupportedOS: true }
+  if (hw.error) return { id: hw.id, error: hw.error, missing: true }
+  if (hw.backend !== 'cuda' || !hw.uuid || hw.split)
+    return { id: hw.id, cpuOnly: hw.backend === 'cpu', error: '需要可单独绑定的 NVIDIA CUDA 显卡' }
+  if (!hw.driver || !hw.sm) return { id: hw.id, error: '显卡驱动或计算能力未知' }
+  return { id: hw.id, uuid: hw.uuid, driver: hw.driver, sm: hw.sm }
+}
 async function detect() {
-  if (process.platform !== 'win32' || process.arch !== 'x64')
-    return { error: '目前支持 Windows x64', unsupportedOS: true }
-  const first = (
-    await runQuiet('nvidia-smi', [
-      '--query-gpu=driver_version,compute_cap',
-      '--format=csv,noheader',
-    ])
-  )
-    .trim()
-    .split(/\r?\n/)[0]
-  const [driver, sm] = first.split(',').map(Number)
-  return driver && sm
-    ? { driver, sm: Math.round(sm * 10) }
-    : { error: '未检测到 NVIDIA 显卡或驱动' }
+  return gpuProfile(await detectHardware())
 }
 export function unsupported(id, gpu) {
-  if (nativeId(id)) {
+  if (id === 'magnitude') return gpu.unsupportedOS ? gpu.error : magnitudeBlocked()
+  if (gpu.error && !gpu.cpuOnly && id === 'llama' && !gpu.unsupportedOS && !gpu.missing)
+    return '自动安装包不支持此设备，可使用兼容的本机版或选择 CPU'
+  if (gpu.error && (id !== 'llama' || !gpu.cpuOnly)) return gpu.error
+  if (binaryServer(id)) {
     try {
       backend(id, gpu)
       return
@@ -37,14 +39,40 @@ export function unsupported(id, gpu) {
       return e.message
     }
   }
-  if (gpu.error) return gpu.error
+  if (!gpu.sm || !gpu.driver) return '显卡驱动或计算能力未知'
   if (id === 'basalt' && gpu.sm !== 89) return '仅支持 Ada 显卡（SM 8.9）'
   if (id === 'strata' && (gpu.sm < 60 || gpu.driver < 576.02))
     return '需要 SM 6.0 及以上显卡和 NVIDIA 576.02 以上驱动'
   if (id !== 'strata' && (gpu.driver < 580.65 || gpu.sm < 75))
     return '需要 SM 7.5 及以上显卡和 NVIDIA 580.65 以上驱动'
 }
+// A downloadable build and a locally selected binary may support different backends.
+export function runtimeIssue(id, hw, entry) {
+  if (!hw) return
+  if (hw.error) return hw.error
+  if (id === 'llama') return hw.llama === false ? '当前 llama.cpp 未列出所选设备' : undefined
+  if (id === 'tandem')
+    return hw.backend !== 'cuda' || hw.tandem === false || hw.custom
+      ? '当前 tandem.cpp 无法使用所选设备'
+      : undefined
+  const gpu = gpuProfile(hw)
+  const issue = unsupported(id, gpu)
+  if (issue) return issue
+  if (/CUDA\s*13/i.test(entry?.version) && (gpu.driver < 580.65 || gpu.sm < 75))
+    return '已装 CUDA 13 版本与所选设备不兼容，请检查更新'
+}
 export function fitsCore(id, m) {
+  if (!m) return false
+  if (id === 'magnitude')
+    return !!(
+      !m.tensorTypes?.some((t) => t === 142 || t === 143) &&
+      !/bonsai.*(?:PTQ1_0|PQ2_0)/i.test(m.path || '') &&
+      !m.missing &&
+      m.format !== 'basalt' &&
+      /\.gguf$/i.test(m.path || '') &&
+      !/mmproj/i.test(m.name || '')
+    )
+  if (id === 'betelgeuse') return supportsBetelgeuse(m)
   if (id === 'basalt')
     return !!(m && !m.missing && m.format === 'basalt' && /\.basalt$/i.test(m.path))
   if (id === 'ninfer') return compatible(m)
@@ -74,7 +102,7 @@ export function coreManager(
 ) {
   const engines = createEngines(cfg, storeDir)
   const statePath = join(storeDir, 'engine-versions.json')
-  const local = () => {
+  const registry = () => {
     try {
       const state = JSON.parse(readFileSync(statePath, 'utf8'))
       if (!state || Array.isArray(state) || typeof state !== 'object') throw Error('bad registry')
@@ -83,6 +111,14 @@ export function coreManager(
       if (e.code === 'ENOENT') return {}
       throw Error('无法读取引擎版本记录，已阻止覆盖')
     }
+  }
+  function local() {
+    const state = registry()
+    const current = magnitudeLocal()
+    delete state.magnitude
+    if (current)
+      Object.defineProperty(state, 'magnitude', { value: { current }, enumerable: false })
+    return state
   }
   const root = () => {
     if (cfg.engineDir) return isAbsolute(cfg.engineDir) ? cfg.engineDir : null
@@ -107,10 +143,11 @@ export function coreManager(
           delete known[id]
           delete errors[id]
           try {
+            if (lookup === release && unsupported(id, gpu)) return
             known[id] = await lookup(id, gpu, controller.signal, undefined, installed[id]?.current)
           } catch (e) {
             if (
-              (id === 'ninfer' || nativeId(id)) &&
+              (id === 'ninfer' || binaryServer(id)) &&
               !installed[id]?.current &&
               !controller.signal.aborted &&
               lookup === release
@@ -139,7 +176,8 @@ export function coreManager(
   }
   function usable(id, entry) {
     if (typeof entry?.dir !== 'string' || !isAbsolute(entry.dir) || !ids.includes(id)) return false
-    if (nativeId(id)) return !!nativePath(id, entry)
+    if (id === 'magnitude') return entry.dir === magnitudeLocal()?.dir
+    if (binaryServer(id)) return !!nativePath(id, entry)
     const p = layout(entry.dir, id)
     return [
       p.exe,
@@ -155,7 +193,9 @@ export function coreManager(
     if (!usable(id, v)) throw Error('引擎未安装或文件不完整，请先安装或修复')
     return v
   }
-  function snapshot(models = []) {
+  function snapshot(models = [], hw) {
+    const profile = hw ? gpuProfile(hw) : gpu
+    const valid = JSON.stringify(profile) === JSON.stringify(gpu)
     let state
     try {
       state = local()
@@ -176,15 +216,17 @@ export function coreManager(
       items: ids.map((id) => {
         const { current, previous, external } = state[id] || {}
         const original = nativeId(id) ? engines.external(id) : null
-        const r = known[id],
+        const r = valid && known[id],
           ok = usable(id, current)
         return {
           id,
           ...catalog[id],
           native: nativeId(id),
+          installRoot: id === 'magnitude' ? magnitudePaths().root : undefined,
           original,
           usingOriginal: !!original && (!ok || !!external),
           current: current?.version,
+          installedKey: current?.key,
           dir: current?.dir,
           ready: ok,
           previous: usable(id, previous) ? previous.version : null,
@@ -203,10 +245,20 @@ export function coreManager(
                   }),
                 )
               : undefined,
-          extra: !nativeId(id) && id !== 'ninfer' && id !== 'strata' && !cudaDir(cfg),
-          update: !!(r && current && r.key !== current.key),
-          error: errors[id],
-          blocked: gpu && unsupported(id, gpu),
+          extra:
+            id !== 'magnitude' &&
+            !binaryServer(id) &&
+            id !== 'ninfer' &&
+            id !== 'strata' &&
+            !cudaDir(cfg),
+          update: !!(
+            r &&
+            current &&
+            (id === 'magnitude' ? r.version !== current.version : r.key !== current.key)
+          ),
+          error: r?.pinned ? '在线检查失败，提供已校验版本' : valid ? errors[id] : undefined,
+          runtimeIssue: runtimeIssue(id, hw, current),
+          blocked: profile && unsupported(id, profile),
           choices: models.filter((m) => fitsCore(id, m) && existsSync(m.path)).map((m) => m.id),
         }
       }),
@@ -231,20 +283,29 @@ export function coreManager(
       atomicWrite(statePath, JSON.stringify(state, null, 2))
       return
     }
+    const detected = await detectGPU()
+    if (task || checking) throw Error('引擎管理器忙，请稍候')
+    if (JSON.stringify(detected) !== JSON.stringify(gpu))
+      throw Error('设备信息已变化，请重新检查更新')
     const r = known[id]
     if (!r || r.key !== key) throw Error('版本信息已变更，请重新检查更新')
     if (unsupported(id, gpu)) throw Error(unsupported(id, gpu))
-    if (usable(id, current) && current.key === key) throw Error('当前已是最新版本')
+    if (
+      usable(id, current) &&
+      (id === 'magnitude' ? current.version === r.version : current.key === key)
+    )
+      throw Error('当前已是最新版本')
     if (usable(id, previous) && previous.key === key) {
       state[id] = { current: previous, previous: current }
       atomicWrite(statePath, JSON.stringify(state, null, 2))
       return
     }
-    const base = root()
+    const base = id === 'magnitude' ? magnitudePaths().root : root()
     if (!base || !isAbsolute(base) || /^[/\\]{2}/.test(base)) throw Error('请先设置本机下载目录')
     const ac = new AbortController()
     const job = (task = {
       id,
+      target: gpu.uuid ? { uuid: gpu.uuid } : undefined,
       ac,
       signal: AbortSignal.any([controller.signal, ac.signal]),
       step(stage, total = 0) {
@@ -263,6 +324,10 @@ export function coreManager(
         throw Error('安装目录可用空间不足，请为解压和依赖预留额外空间')
       dir = await mkdtemp(join(base, id + '-'))
       const info = await setup(id, r, dir, cfg, job)
+      if (id === 'magnitude') {
+        if (!magnitudeLocal()) throw Error('安装未完成')
+        return
+      }
       job.signal.throwIfAborted()
       const next = { ...info, dir, key, version: r.version }
       if (!usable(id, next)) throw Error('引擎安装不完整')
@@ -298,6 +363,17 @@ export function coreManager(
   }
   return {
     switchNative,
+    get checking() {
+      return !!checking
+    },
+    invalidate() {
+      gpu = null
+      at = 0
+      for (const id of ids) {
+        delete known[id]
+        delete errors[id]
+      }
+    },
     withTask,
     prepare: (model) =>
       withTask((job) => {

@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto'
-import { open, unlink } from 'node:fs/promises'
+import { join } from 'node:path'
+import { createReadStream } from 'node:fs'
+import { constants } from 'node:fs'
+import { open, unlink, link, lstat, copyFile } from 'node:fs/promises'
 import { receive, withSources } from './core-sources.js'
 export { receive }
 
-import { nativeId, nativeFiles } from './native.js'
+import { binaryServer, nativeFiles } from './native.js'
 import { chooseArchive, converter, tokenizer } from './ninfer-assets.js'
 export const catalog = {
   llama: {
@@ -31,10 +34,20 @@ export const catalog = {
     repo: 'KurrynDev13/Basalt-Ada',
     models: 'Ada 显卡专用 · 原生 .basalt 模型包',
   },
+  betelgeuse: {
+    name: 'Betelgeuse',
+    repo: 'Betelgeuse-AI/Betelgeuse',
+    models: '实验性 · Qwen3.5、Qwen4 GGUF 纯文本。暂不支持 Bonsai 和 Inkling。',
+  },
   ninfer: {
     name: 'NInfer',
     repo: 'iamwavecut/ninfer-all',
     models: 'Bonsai 2 / 2.5 · 27B PTQ1_0 · 纯文本，首次启动自动转换，暂不支持 9B',
+  },
+  magnitude: {
+    name: 'Magnitude',
+    repo: 'magnitudedev/magnitude',
+    models: '本地 GGUF · 由 Magnitude 检查格式和设备，自动选择上下文。',
   },
 }
 export const uv = {
@@ -108,7 +121,7 @@ async function selectRelease(id, gpu, signal, read) {
   const tag = r.tag_name
   if (
     typeof tag !== 'string' ||
-    (!nativeId(id) && id !== 'ninfer' && !/^v[\d][\w.-]{1,60}$/.test(tag)) ||
+    (!binaryServer(id) && id !== 'ninfer' && !/^v[\d][\w.-]{1,60}$/.test(tag)) ||
     r.draft ||
     r.prerelease
   )
@@ -116,7 +129,7 @@ async function selectRelease(id, gpu, signal, read) {
   let files,
     version = tag,
     tree
-  if (nativeId(id)) {
+  if (binaryServer(id)) {
     const bundle = nativeFiles(id, repo, r, gpu, asset)
     files = bundle.files
     version = bundle.version
@@ -159,6 +172,9 @@ async function selectRelease(id, gpu, signal, read) {
 // The release key covers the tag, canonical URLs, file sizes, hashes and the
 // selected PolyStrata Git blobs. A mirror alone must never choose executable bytes.
 const verified = new Set([
+  // Betelgeuse v0.10.0, CUDA 12 and 13
+  'c2829486de1a74b4be646476675b3c046d9ea1de7aca522e7be7b5d75047de22',
+  '77d7036217dbfca755a0ebb45b86e2974858555989e974bca9dc902fa7bae3f2',
   // PrismML b12368 CUDA 13, CUDA 12 and CPU
   '90505bd9c69f8e78162693455f8a132ab3105e746e3ebb7698d84ad929421ae1',
   '57f72c1eeb034c848397ea1020771b8f7188a41bc3efbfc9f138f5cef0b230ac',
@@ -175,7 +191,63 @@ const verified = new Set([
   '31c3ba83d23738f0e3d6284dfc63719e188cf4461d7aa1c2fd110ffe24034abe',
 ])
 
+const cliOffer = {
+  release: {
+    version: '0.3.47',
+    bytes: 170575386,
+    sha256: 'e0f848582ee4c5c7b657a27c54c3ea08a79ca78bf06c6270d0af752010bcbe36',
+    signature:
+      'Xgcq86yO7zgP3HWSpjAhMok0DAFv+g1jeqpsBmBKFxqFNnw9btcA4hMV7iwU490OazkJ9keZMSeG8jO4okQMDg==',
+  },
+  download:
+    'https://github.com/magnitudedev/magnitude/releases/download/%40magnitudedev/cli%400.3.47/magnitude-cli-only-windows-x64-msvc.tar.gz',
+}
+
+export function magnitudeRelease(offer) {
+  const { version, bytes, sha256, signature } = offer?.release || {}
+  const name = 'magnitude-cli-only-windows-x64-msvc.tar.gz'
+  const url =
+    'https://github.com/magnitudedev/magnitude/releases/download/%40magnitudedev/cli%40' +
+    version +
+    '/' +
+    name
+  if (
+    !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(version) ||
+    offer.download !== url ||
+    !Number.isSafeInteger(bytes) ||
+    bytes < 1 ||
+    bytes > 2147483648 ||
+    !/^[a-f0-9]{64}$/.test(sha256) ||
+    typeof signature !== 'string' ||
+    Buffer.from(signature, 'base64').length !== 64
+  )
+    throw Error('Magnitude 官方安装信息不完整')
+  return {
+    tag: version,
+    version,
+    size: bytes,
+    key: sha256,
+    offer,
+    files: [{ name, url, sha: sha256, size: bytes }],
+  }
+}
 export async function release(id, gpu, signal, read, installed) {
+  if (id === 'magnitude') {
+    const url = 'https://magnitude.dev/api/installer?os=windows&arch=x64&package=cli-only&offer=1'
+    try {
+      const next = magnitudeRelease(await (read || json)(url, signal))
+      if (
+        next.version.localeCompare(installed?.version || cliOffer.release.version, 'en', {
+          numeric: true,
+        }) < 0
+      )
+        throw Error('在线版本早于本机版本')
+      return next
+    } catch (e) {
+      if (installed || read || signal.aborted) throw e
+      return { ...magnitudeRelease(cliOffer), pinned: true }
+    }
+  }
   if (!ids.includes(id)) throw Error('未知引擎')
   if (read) return selectRelease(id, gpu, signal, read)
   const api = 'https://api.github.com/repos/' + catalog[id].repo + '/releases/latest'
@@ -196,13 +268,35 @@ export async function release(id, gpu, signal, read, installed) {
 export async function download(a, path, signal, progress, read = receive) {
   const active = AbortSignal.any([signal, AbortSignal.timeout(45 * 60000)])
   active.throwIfAborted()
-  const attempt = async (mirror) => {
+  const partial =
+    a.resumeDir && !a.source && /^[a-f0-9]{64}$/.test(a.sha)
+      ? join(a.resumeDir, '.' + a.sha + '.part')
+      : null
+  const attempt = async (mirror, resume = true) => {
     const hash = createHash('sha256')
     const file = await open(path, 'wx')
     let size = 0,
-      complete = false
+      complete = false,
+      offset = 0,
+      discard = false
     try {
       try {
+        const stat = partial && (await lstat(partial).catch(() => null))
+        if (stat?.isFile()) {
+          if (resume && stat.size > 0 && stat.size < a.size) {
+            for await (const b of createReadStream(partial, {
+              signal: active,
+              end: stat.size - 1,
+            })) {
+              hash.update(b)
+              await file.writeFile(b)
+              size += b.length
+            }
+            offset = size
+            await progress(size)
+          }
+          await unlink(partial)
+        }
         await read(
           a.url,
           active,
@@ -212,9 +306,10 @@ export async function download(a, path, signal, progress, read = receive) {
             hash.update(b)
             size += b.length
             await file.writeFile(b)
-            progress(size)
+            await progress(size, b.length)
           },
           mirror,
+          offset,
         )
       } finally {
         await file.close()
@@ -228,13 +323,21 @@ export async function download(a, path, signal, progress, read = receive) {
       }
       active.throwIfAborted()
       complete = true
+    } catch (err) {
+      if (offset && !active.aborted && (size === offset || size === a.size)) discard = true
+      else throw err
     } finally {
       if (!complete) {
+        if (partial && !discard && size > 0 && size < a.size)
+          await link(path, partial).catch(() =>
+            copyFile(path, partial, constants.COPYFILE_EXCL).catch(() => {}),
+          )
         await unlink(path)
         progress(0)
       }
     }
+    if (discard) return attempt(mirror, false)
   }
   if (read !== receive) return attempt(null)
-  return withSources(a.url, active, attempt)
+  return withSources(a.url, active, (mirror) => attempt(mirror))
 }

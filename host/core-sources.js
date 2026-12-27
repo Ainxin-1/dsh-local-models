@@ -2,6 +2,7 @@
 // or a signed redirect URL to another provider when a request fails.
 const github = ['gh-proxy.com', 'gh-proxy.org']
 const official = new Set([
+  'magnitude.dev',
   'api.github.com',
   'github.com',
   'release-assets.githubusercontent.com',
@@ -56,7 +57,7 @@ export async function withSources(url, signal, attempt) {
   }
 }
 
-export async function receive(url, signal, max, consume, mirror = null) {
+export async function receive(url, signal, max, consume, mirror = null, offset = 0) {
   checked(url)
   if (mirror !== null && !mirrors(url).includes(mirror)) throw Error('无效下载源')
   let target = route(url, mirror)
@@ -76,7 +77,11 @@ export async function receive(url, signal, max, consume, mirror = null) {
         signal: active,
         redirect: 'manual',
         credentials: 'omit',
-        headers: { 'User-Agent': 'dsh-local-models-core-updater', 'Accept-Encoding': 'identity' },
+        headers: {
+          'User-Agent': 'dsh-local-models-core-updater',
+          'Accept-Encoding': 'identity',
+          ...(offset ? { Range: 'bytes=' + offset + '-' } : {}),
+        },
       })
       if (r.status >= 300 && r.status < 400) {
         await r.body?.cancel()
@@ -86,7 +91,10 @@ export async function receive(url, signal, max, consume, mirror = null) {
         continue
       }
       if (
-        r.status !== 200 ||
+        (offset
+          ? r.status !== 206 ||
+            r.headers.get('content-range') !== 'bytes ' + offset + '-' + (max - 1) + '/' + max
+          : r.status !== 200) ||
         !r.body ||
         Number(r.headers.get('content-length')) > max ||
         /text\/html|application\/xhtml/i.test(r.headers.get('content-type') || '')
@@ -98,13 +106,15 @@ export async function receive(url, signal, max, consume, mirror = null) {
             : '下载响应无效或文件过大 · HTTP ' + r.status,
         )
       }
-      let n = 0
+      let n = offset
       for await (const b of r.body) {
         active.throwIfAborted()
         reset(25000)
         n += b.length
         if (n > max) throw Error('超过下载大小限制')
+        clearTimeout(timer)
         await consume(b)
+        reset(25000)
       }
       active.throwIfAborted()
       return n

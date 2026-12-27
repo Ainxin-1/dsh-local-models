@@ -25,6 +25,7 @@ export async function candidates(planner, engines, model, budget) {
     if (
       !p.contextSize ||
       !engines.exe(p.engine) ||
+      (p.engine === 'llama' && budget.llama === false) ||
       (!p.hybrid && (!p.fitsEntirely || p.contextSize > p.automaticCeiling))
     )
       return
@@ -69,6 +70,40 @@ export async function candidates(planner, engines, model, budget) {
   return { key, rows }
 }
 
+// Sampling includes other processes. Missing counters are never reported as zero.
+export function watchMemory(planner, budget) {
+  let pending, deviceError
+  const peaks = { peakGpu: null, peakRam: null }
+  function read() {
+    if (!pending)
+      pending = planner
+        .hardware(false, 0)
+        .then((h) => {
+          if (h.error || h.id !== budget.id || h.token !== budget.token) {
+            deviceError = h.error || '跑分设备已变化'
+            return
+          }
+          if (h.backend !== 'cpu' && Number.isFinite(h.usedMiB))
+            peaks.peakGpu = Math.max(peaks.peakGpu ?? 0, h.usedMiB)
+          if (Number.isFinite(h.ram?.usedMiB))
+            peaks.peakRam = Math.max(peaks.peakRam ?? 0, h.ram.usedMiB)
+        })
+        .catch(() => {})
+        .finally(() => (pending = null))
+    return pending
+  }
+  const timer = setInterval(read, 1050)
+  return {
+    read,
+    peaks,
+    async stop() {
+      clearInterval(timer)
+      await pending
+      if (deviceError) throw Error(deviceError)
+    },
+  }
+}
+
 // Run a private server on a spare port. No edits to DSH providers or launch state.
 export function createBench(planner, engines, cfg) {
   let active = null
@@ -103,6 +138,7 @@ export function createBench(planner, engines, cfg) {
     let folder
     try {
       const budget = await planner.hardware(true)
+      if (budget.error) throw Error(budget.error)
       const { key, rows } = await candidates(planner, engines, model, budget)
       signal.throwIfAborted()
       job.total = rows.length
@@ -127,24 +163,18 @@ export function createBench(planner, engines, cfg) {
         }
         if (!m.port) throw Error('无可用的本地测速端口')
         const state = { models: [m] }
-        let peakGpu, peakRam, pending
-        function read() {
-          if (!pending)
-            pending = planner
-              .hardware(true)
-              .then((h) => {
-                if (h.backend !== 'cpu' && Number.isFinite(h.usedMiB))
-                  peakGpu = Math.max(peakGpu || 0, h.usedMiB)
-                if (Number.isFinite(h.ram?.usedMiB)) peakRam = Math.max(peakRam || 0, h.ram.usedMiB)
-              })
-              .catch(() => {})
-              .finally(() => (pending = null))
-          return pending
-        }
-        const timer = setInterval(read, 1050)
+        const now = await planner.hardware(true)
+        if (
+          now.error ||
+          now.id !== budget.id ||
+          now.token !== budget.token ||
+          (plan.engine === 'tandem' && now.tandem === false)
+        )
+          throw Error(now.error || '跑分设备已变化')
+        const monitor = watchMemory(planner, budget)
         try {
           signal.throwIfAborted()
-          const start = await rt.launch(state, m, budget)
+          const start = await rt.launch(state, m, now)
           signal.throwIfAborted()
           if (!rt.live || (!m.launch.fitsEntirely && !plan.hybrid))
             throw Error('启动检测发现共享显存下的输入速度过慢')
@@ -160,17 +190,19 @@ export function createBench(planner, engines, cfg) {
             },
             (s) => (job.stage = s),
           )
-          await read()
+          await monitor.read()
           if (!rt.live) throw Error('引擎已退出')
-          Object.assign(row, data, { peakGpu, peakRam })
+          Object.assign(row, data, monitor.peaks)
         } catch (e) {
           signal.throwIfAborted()
           row.ok = false
           row.error = e.name === 'TimeoutError' ? '测速超时' : e.message.slice(0, 145)
         } finally {
-          clearInterval(timer)
-          await rt.stop(state, m.id)
-          await pending
+          try {
+            await rt.stop(state, m.id)
+          } finally {
+            await monitor.stop()
+          }
         }
         job.rows.push(row)
       }
@@ -180,7 +212,7 @@ export function createBench(planner, engines, cfg) {
         const choice = best(job.rows, mode)
         if (choice) picks[mode] = choice.label
       }
-      return { key, at: Date.now(), picks, rows: job.rows }
+      return { key, deviceId: budget.id, at: Date.now(), picks, rows: job.rows }
     } finally {
       job.runtime?.dispose()
       if (folder) await rm(folder, { force: true, recursive: true, maxRetries: 3 }).catch(() => {})

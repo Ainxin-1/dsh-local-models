@@ -5,7 +5,7 @@ import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { coreManager, fitsCore, unsupported } from '../host/cores.js'
-import { asset, download, receive, strataEngine, release } from '../host/core-releases.js'
+import { asset, download, receive, strataEngine, release, ids } from '../host/core-releases.js'
 import { cleanEntry, layout, verifyBlob } from '../host/core-install.js'
 import { serverSpec, coreServer } from '../host/core-server.js'
 
@@ -162,7 +162,7 @@ test('update, failed update and rollback preserve working versions and leave mod
   await m.apply('poly', 'polyr1')
   const orig = m.active('poly')
   await m.check()
-  assert.equal(s.checks, 6)
+  assert.equal(s.checks, ids.length)
   s.version = 'r2'
   s.fail = true
   await m.check(true)
@@ -216,8 +216,9 @@ test('a managed session requires both correct service identity and a working cha
   let response = 'fail',
     alias,
     observed
-  const spawn = (_, args, { windowsHide }) => {
+  const spawn = (_, args, { windowsHide,env }) => {
     assert.equal(windowsHide, true)
+    if(response==='ok') assert.equal(env.CUDA_VISIBLE_DEVICES,'GPU-bbb')
     alias = args[args.indexOf('--alias') + 1]
     const http = createServer(async (req, res) => {
       res.setHeader('Content-Type', 'application/json')
@@ -255,7 +256,7 @@ test('a managed session requires both correct service identity and a working cha
   )
   assert.equal(server.snapshot(), null)
   response = 'ok'
-  const m = await server.launch('basalt', entry, state, params, () => {})
+  const m = await server.launch('basalt', entry, state, params, () => {},undefined,{id:'GPU-bbb',uuid:'GPU-bbb'})
   assert.equal(m.remoteId, alias)
   assert.equal(observed.model, alias)
   assert.equal(observed.max_tokens, 1)

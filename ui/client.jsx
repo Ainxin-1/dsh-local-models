@@ -9,6 +9,7 @@ const sizes = (n) =>
     : '—'
 const k = (n) => (n ? +(n / 1024).toFixed(2) + 'K' : '—')
 const title = (m) =>
+  m.display?.label ||
   m.name
     .replace(/\.(gguf|basalt)$/i, '')
     .replace(/-\d{5}-of-\d{5}$/, '')
@@ -20,6 +21,7 @@ const paths = {
   chevron: 'M9 5l7 7-7 7',
   plus: 'M12 5v14M5 12h14',
   start: 'M7 4l13 8-13 8Z',
+  chat: 'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2ZM8 9h8M8 13h5',
   stop: 'M5 5h14v14H5z',
   chip: 'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
   cube: 'M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10',
@@ -62,11 +64,21 @@ function Btn({ icon, kind = '', children, ...props }) {
 async function call(op, args = {}, signal) {
   try {
     const timeout = AbortSignal.timeout(
-      ['start', 'benchmark', 'installCore', 'convertCore', 'compareCore'].includes(op)
+      [
+        'start',
+        'launchSelected',
+        'benchmark',
+        'installCore',
+        'convertCore',
+        'compareCore',
+        'useComparison',
+      ].includes(op)
         ? 3600000
-        : ['snapshot', 'logs'].includes(op)
-          ? 20000
-          : 600000,
+        : op === 'snapshot'
+          ? 60000
+          : op === 'logs'
+            ? 20000
+            : 600000,
     )
     const r = await fetch('/local-models/api', {
       method: 'POST',
@@ -85,9 +97,15 @@ function useService() {
     [pendingContext, pending] = useState(null),
     [notice, say] = useState(null),
     [busy, working] = useState(''),
+    [launching, launch] = useState(null),
     [fail, error] = useState('')
   const serial = useRef(0),
     lock = useRef(false)
+  useEffect(() => {
+    if (!notice || notice.warn || notice.key) return
+    const timer = setTimeout(() => say(null), 4200)
+    return () => clearTimeout(timer)
+  }, [notice])
   async function refresh() {
     const tick = ++serial.current
     const r = await call('snapshot')
@@ -122,6 +140,7 @@ function useService() {
     if (lock.current && !['stop', 'stopCore'].includes(op)) return
     lock.current = true
     working(op)
+    if (op === 'launchSelected') launch({ ...args, since: Date.now() })
     if (op === 'setContext') pending(args)
     say(null)
     const r = await call(op, args)
@@ -132,11 +151,12 @@ function useService() {
     if (msg || r.generated) say({ msg, key: r.generated, warn: !r.ok || !!warning })
     await refresh()
     if (op === 'setContext') pending(null)
+    if (op === 'launchSelected') launch(null)
     working('')
     lock.current = false
     return r
   }
-  return { data, notice, say, busy, act, refresh, fail, pendingContext }
+  return { data, notice, say, busy, act, refresh, fail, pendingContext, launching }
 }
 function Copy({ value }) {
   const [label, set] = useState('')
@@ -170,7 +190,7 @@ function Notice({ service: s }) {
         </div>
       )}
       {n && (
-        <div className={'alert ' + (n.warn ? 'warn' : '')} role="status">
+        <div className={'alert ' + (n.warn ? 'warn' : n.key ? '' : 'toast')} role="status">
           <div className="grow">
             {n.msg}
             {n.key && (
@@ -219,35 +239,127 @@ function UsageRow({ label, sample, kind }) {
           </b>
           <meter min="0" max={totalMiB} value={usedMiB} aria-label={label + '已用'} />
           <small>
-            {freeMiB != null && '可用 ' + (freeMiB === 0 ? '0 MiB' : sizes(freeMiB * 2 ** 20))}
+            {freeMiB == null
+              ? '可用量未知'
+              : '可用 ' + (freeMiB === 0 ? '0 MiB' : sizes(freeMiB * 2 ** 20))}
           </small>
         </>
       ) : (
         <small className="unavailable">
-          {kind === 'ram' && sample === undefined ? '请完全退出并重开 Harness' : '暂时无法读取'}
+          {kind === 'ram' && sample === undefined
+            ? '请完全退出并重开 Harness'
+            : [
+                totalMiB > 0 ? '总量 ' + sizes(totalMiB * 2 ** 20) : '总量未知',
+                freeMiB == null
+                  ? '可用量未知'
+                  : '可用 ' + (freeMiB === 0 ? '0 MiB' : sizes(freeMiB * 2 ** 20)),
+                '已用量未知',
+              ].join(' · ')}
         </small>
       )}
     </div>
   )
 }
-function Memory({ hw }) {
+function Memory({ s }) {
+  const hw = s.data.hardware
+  const [draft, setDraft] = useState('')
+  useEffect(() => setDraft(''), [hw?.preference])
   if (!hw) return null
-  const sampledAt = hw.ram?.sampledAt ?? hw.sampledAt
+  const { devices = [], locked, busy, preference = 'auto', error } = hw
+  const current = devices.find((x) => x.id === hw.id)
+  const recommended = devices.find((x) => x.id === hw.recommended)
+  const value = draft || preference
+  const changed = value !== preference || (value === 'auto' && hw.id !== hw.recommended && !busy)
+  const disabled = !!(busy || s.busy || locked)
+  const label = (d) =>
+    [
+      d.index != null ? 'GPU ' + d.index : null,
+      d.name,
+      d.backend !== 'unknown' && d.backend !== 'cpu' ? d.backend.toUpperCase() : null,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  const kind = {
+    dedicated: '专用显存',
+    shared: '共享内存',
+    unified: '统一内存',
+    unknown: '设备内存',
+    system: '系统内存',
+  }[hw.memoryKind]
+  const detail = [
+    locked ? '配置指定' : preference === 'auto' ? '自动' : '手动',
+    hw.memoryKind === 'unknown' ? '内存类型未知' : kind,
+    hw.backend === 'cuda' && (!hw.sm || !hw.driver) ? '驱动或计算能力未知' : null,
+    hw.sm ? 'SM ' + hw.sm / 10 : null,
+    hw.driver ? '驱动 ' + hw.driver : null,
+    hw.ram?.sampledAt ? new Date(hw.ram.sampledAt).toLocaleTimeString() : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  async function apply() {
+    const r = await s.act('setDevice', {
+      deviceId: value,
+      expected: value === 'auto' ? hw.recommended : value,
+    })
+    if (r?.ok) setDraft('')
+  }
   return (
     <div className="hardware">
       <div className="flex device">
         <Icon name="chip" />
-        <div>
-          <b>{hw.name}</b>
+        <div className="grow">
+          <div className="flex">
+            {locked || !devices.length ? (
+              <b>{hw.name}</b>
+            ) : (
+              <select
+                aria-label="推理设备"
+                value={value}
+                disabled={disabled}
+                title={busy ? '请先停止模型并等待任务结束' : hw.model || hw.name}
+                onChange={(e) => setDraft(e.target.value)}
+              >
+                <option value="auto">
+                  {busy && current
+                    ? '当前 · ' + current.name
+                    : '推荐 · ' + (recommended?.name || '自动')}
+                </option>
+                {value !== 'auto' && !devices.some((x) => x.id === value) && (
+                  <option value={value} disabled>
+                    已选设备不可用
+                  </option>
+                )}
+                {devices.map((d, i) => (
+                  <option key={d.id + i} value={d.id} disabled={!!d.blocked}>
+                    {label(d)}
+                    {d.totalMiB > 0 && d.id !== hw.id ? ' · ' + sizes(d.totalMiB * 2 ** 20) : ''}
+                    {d.blocked
+                      ? ' · ' + d.blocked
+                      : d.llama === false
+                        ? ' · 当前 llama.cpp 不支持'
+                        : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+            {!locked && changed && (
+              <Btn kind="primary" disabled={disabled} onClick={apply}>
+                应用
+              </Btn>
+            )}
+          </div>
           <small>
-            整机用量{sampledAt ? ' · ' + new Date(sampledAt).toLocaleTimeString() + ' 更新' : ''}
+            {changed || draft ? '当前 · ' + (current ? label(current) : hw.name) : detail}
           </small>
         </div>
       </div>
       <div className="counters">
-        {hw.backend !== 'cpu' && <UsageRow label="整卡显存" sample={hw} kind="vram" />}
+        {current && hw.backend !== 'cpu' && hw.memoryKind !== 'unified' && (
+          <UsageRow label={kind || '设备内存'} sample={hw} kind="vram" />
+        )}
         <UsageRow label="系统内存" sample={hw.ram} kind="ram" />
       </div>
+      {error && <small role="alert">{error}</small>}
     </div>
   )
 }
@@ -263,9 +375,53 @@ function State({ live }) {
     </span>
   )
 }
+function Elapsed({ since }) {
+  const [now, tick] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => tick(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return <>{Math.max(0, Math.floor((now - since) / 1000))} 秒</>
+}
+
+function LaunchDialog({ request, cancel, confirm }) {
+  const ref = useRef(null)
+  useEffect(() => {
+    ref.current.showModal()
+  }, [])
+  return (
+    <dialog
+      className="launch-dialog"
+      ref={ref}
+      aria-labelledby="lm-launch-title"
+      onCancel={(e) => {
+        e.preventDefault()
+        cancel()
+      }}
+    >
+      <h3 id="lm-launch-title">{request.heading}</h3>
+      {request.notes.map((note) => (
+        <p key={note}>{note}</p>
+      ))}
+      <details>
+        <summary>文件与路径</summary>
+        {request.paths.map((path) => (
+          <small key={path}>{path}</small>
+        ))}
+      </details>
+      <div className="flex bottom">
+        <Btn onClick={cancel}>取消</Btn>
+        <Btn kind="primary" onClick={confirm}>
+          {request.action}
+        </Btn>
+      </div>
+    </dialog>
+  )
+}
 function engineFor(d, m) {
   const info = d.modelEngines?.[m.id]
-  const selected = info?.selected ?? m.launch?.engine ?? 'llama'
+  const core = d.coreSession?.id === m.id ? d.coreSession : null
+  const selected = core?.core ?? info?.selected ?? m.launch?.engine ?? 'llama'
   const options = info?.options ?? [
     {
       id: selected,
@@ -275,12 +431,12 @@ function engineFor(d, m) {
     },
   ]
   const choice = options.find((o) => o.id === selected)
-  const core = d.coreSession?.id === m.id ? d.coreSession : null
   const live = core
     ? {
         ...core,
         phase: core.ready ? 'ready' : 'loading',
-        endpoint: 'http://127.0.0.1:' + core.port + '/v1',
+        endpoint:
+          'http://127.0.0.1:' + core.port + (core.core === 'magnitude' ? '/inference/v1' : '/v1'),
       }
     : d.running.find((x) => x.id === m.id)
   return {
@@ -294,30 +450,117 @@ function engineFor(d, m) {
   }
 }
 
-function EnginePicker({ s, m }) {
+function EnginePicker({ s, m, pending, stage }) {
+  const [request, ask] = useState(null)
   const d = s.data
-  const { selected, choice, options, core, live, managed, copy } = engineFor(d, m)
-  const converting = selected === 'ninfer' && !copy?.ready
-  const busy = !!(s.busy || d.benchmark || d.coreInfo?.task)
+  const { selected, options, choice, core, live, managed, copy } = engineFor(d, m)
+  const target = pending || choice
+  const converting = target?.id === 'ninfer' && !copy?.ready
+  const busy = !!(s.busy || s.opening || d.benchmark || d.coreInfo?.task)
+  const starting = s.launching?.id === m.id
   const current = d.coreSession || d.running[0]
-  const needStop = !!(!live && current && (managed || d.coreSession))
   const cancel = live?.phase === 'loading'
+  const stopping = !!live && (!pending || cancel)
+  const inUse = current && d.activeRequests?.includes(current.id)
+  const ready = !current || (current.core ? current.ready : current.phase === 'ready')
+  const noCapacity =
+    target?.available &&
+    !target.automatic &&
+    !['llama', 'tandem'].includes(target.id) &&
+    !target.window
+  const owner = current && d.models.find((x) => x.id === current.id)
+  const engine =
+    current && d.coreInfo?.items.find((i) => i.id === (current.core || current.engine))?.name
   async function start() {
-    if (live) return s.act(core ? 'stopCore' : 'stop', { id: m.id }, '模型已停止')
-    if (current && !confirm('将停止当前模型并启动 ' + title(m) + '，继续吗？')) return
-    if (
-      converting &&
-      !confirm(
-        '首次使用 NInfer 需要生成文本副本，约占 ' +
-          sizes(copy?.size || m.sizeBytes) +
-          '。保留原模型，转换完成后自动启动。继续吗？',
+    if (stopping) return s.act(core ? 'stopCore' : 'stop', { id: m.id }, '模型已停止')
+    const notes = []
+    if (current) notes.push('确认后会停止当前服务。若启动失败，需手动重启原服务。')
+    if (target.id === 'magnitude' && m.magnitudeFolderApproved !== m.path)
+      notes.push(
+        '扫描范围为该模型所在目录。Magnitude 会记住目录，原文件保留在原处。',
+        '首次运行会下载推理组件，并检测设备和可用窗口。',
       )
+    if (converting)
+      notes.push(
+        '首次使用 NInfer 会自动生成约 ' +
+          sizes(copy?.size || m.sizeBytes) +
+          ' 的文本副本，保留原文件。',
+      )
+    const expected = current
+      ? { id: current.id, engine: current.core || current.engine, pid: current.pid }
+      : null
+    const args = {
+      id: m.id,
+      engine: target.id,
+      expected,
+      prepare: converting,
+      allowFolder: target.id === 'magnitude',
+    }
+    if (!notes.length) return launch(args)
+    const from = owner ? title(owner) : current?.name
+    ask({
+      args,
+      notes,
+      action: current ? '切换并启动' : '启动模型',
+      heading: !current
+        ? title(m) + ' · ' + target.name
+        : current.id === m.id
+          ? title(m) + ' · ' + (engine || expected.engine) + ' → ' + target.name
+          : from +
+            ' (' +
+            (engine || expected.engine) +
+            ') → ' +
+            title(m) +
+            ' (' +
+            target.name +
+            ')',
+      paths: [...new Set([owner?.path, m.path].filter(Boolean))],
+    })
+  }
+  async function launch(args) {
+    ask(null)
+    const r = await s.act('launchSelected', args)
+    if (r?.ok) {
+      if (pending) s.updateForm(m.id, {}, false)
+      stage(null)
+    }
+  }
+  function hint() {
+    if (inUse) return '正在生成回复，结束后可以切换或停止'
+    if (stopping)
+      return [
+        engine || choice?.name,
+        core?.stage,
+        choice?.automatic && !core?.contextSize
+          ? '自动窗口'
+          : k(core?.contextSize || choice?.window) + ' 上下文',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    if (!target?.available) return target?.reason || '请先安装适用的引擎'
+    if (noCapacity) return target.reason || '可用容量不足，请释放内存后重试'
+    if (converting) return '首次启动自动生成文本副本，约 ' + sizes(copy?.size || m.sizeBytes)
+    if (pending)
+      return live
+        ? '运行中 · ' + (engine || choice?.name) + '，点击切换后生效'
+        : '启动后会记住 ' + target.name + ' 的选择'
+    if (target.id === 'magnitude' && target.automatic)
+      return '自动配置 · 启动时由 Magnitude 检查模型和可用窗口'
+    const manual = managed ? m.coreWindows?.[selected] : m.contextSize
+    const verified = d.modelEngines?.[m.id]?.checks?.some(
+      (c) => c.id === selected && c.stable && c.stable === choice.window,
     )
-      return
-    await s.act(
-      'start',
-      { id: m.id, engine: selected, prepare: converting },
-      '已启动，可在对话中选择这个模型',
+    return (
+      (manual ? '已保存的窗口 ' : '自动配置') +
+      (!manual && choice.window ? ' · ' : '') +
+      (choice.window ? k(choice.window) : '') +
+      (verified ? ' · 长输入已验证' : '') +
+      (selected === 'ninfer' && copy?.mtp
+        ? choice.window <= 32768
+          ? ' · MTP 已启用'
+          : ' · 超过 32K，MTP 关闭'
+        : '') +
+      (managed ? ' · 仅文本' : m.launch?.mmproj ? ' · 支持图片' : '')
     )
   }
   return (
@@ -327,12 +570,16 @@ function EnginePicker({ s, m }) {
           推理引擎
           <select
             aria-label="推理引擎"
-            value={selected}
-            disabled={!!live || busy || m.missing}
+            value={target?.id || selected}
+            disabled={!ready || busy || m.missing}
             onChange={async (e) => {
               const engine = e.target.value
+              if (current || engine === selected) return stage(engine === selected ? null : engine)
               const r = await s.act('setEngine', { id: m.id, engine })
-              if (r?.ok) s.updateForm(m.id, {}, false)
+              if (r?.ok) {
+                stage(null)
+                s.updateForm(m.id, {}, false)
+              }
             }}
           >
             {options.map((o) => (
@@ -343,51 +590,275 @@ function EnginePicker({ s, m }) {
             ))}
           </select>
         </label>
-        {!live && !choice?.available ? (
+        {live?.phase === 'ready' && !pending && (
+          <Btn
+            kind="primary"
+            icon="chat"
+            disabled={busy || inUse}
+            onClick={() => s.chat(m.id, live.pid)}
+          >
+            {s.opening ? '打开中…' : '开始对话'}
+          </Btn>
+        )}
+        {!live && !target?.available ? (
           <Btn kind="primary" icon="down" onClick={() => s.go('engines')}>
             去安装
           </Btn>
         ) : (
           <Btn
-            kind={live ? '' : 'primary'}
-            icon={live ? 'stop' : 'start'}
-            disabled={!cancel && (busy || needStop || (!live && m.missing))}
+            kind={stopping ? '' : 'primary'}
+            icon={stopping ? 'stop' : 'start'}
+            disabled={
+              !cancel && (busy || !ready || inUse || (!stopping && (m.missing || noCapacity)))
+            }
             onClick={start}
           >
-            {cancel ? '取消启动' : live ? '停止模型' : current ? '切换并启动' : '启动模型'}
+            {cancel
+              ? '取消启动'
+              : starting
+                ? '启动中…'
+                : stopping
+                  ? '停止模型'
+                  : current
+                    ? '切换并启动'
+                    : '启动模型'}
           </Btn>
         )}
       </div>
       <div className="flex">
-        <small className="grow">
-          {needStop
-            ? '请先停止正在运行的模型'
-            : live
-              ? (core?.stage || '') +
-                (core ? ' · ' + core.source + ' · ' : '') +
-                k(core?.contextSize || choice?.window) +
-                ' 上下文'
-              : !choice?.available
-                ? '请选择可用引擎或前往安装'
-                : converting
-                  ? '首次启动会生成约 ' + sizes(copy?.size || m.sizeBytes) + ' 的文本副本'
-                  : '上下文 ' +
-                    k(choice.window) +
-                    (managed ? ' · 仅文本' : m.launch?.mmproj ? ' · 支持图片' : '')}
-        </small>
-        {!live && choice?.available && (
+        <small className="grow">{hint()}</small>
+        {pending && choice?.available ? (
+          <Btn kind="link" disabled={busy} onClick={() => stage(null)}>
+            取消选择
+          </Btn>
+        ) : (
           <Btn kind="link" onClick={() => s.go('engines')}>
             管理引擎
           </Btn>
         )}
       </div>
+      {request && (
+        <LaunchDialog
+          request={request}
+          cancel={() => {
+            ask(null)
+            stage(null)
+          }}
+          confirm={() => launch(request.args)}
+        />
+      )}
     </div>
+  )
+}
+
+function Validation({ s, m }) {
+  const d = s.data
+  const info = d.modelEngines?.[m.id]
+  const [limit, setLimit] = useState(8192)
+  const [deep, setDeep] = useState(false)
+  const [only, setOnly] = useState('')
+  if (!info?.checks) return null
+  const ready = info.checks.filter((c) => !c.reason)
+  const blocked = info.checks.filter((c) => c.reason)
+  const candidates = only ? ready.filter((x) => x.id === only) : ready
+  const tiers = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144].filter(
+    (n) =>
+      (!m.contextTrain || n <= m.contextTrain) &&
+      (n < 262144 || candidates.every((c) => ['llama', 'tandem'].includes(c.id))),
+  )
+  const contextSize = tiers.includes(limit) ? limit : tiers.at(-1)
+  const busy = !!(
+    s.busy ||
+    d.benchmark ||
+    d.running.length ||
+    d.coreSession ||
+    d.coreInfo?.task ||
+    d.stale?.length
+  )
+  const task = d.coreInfo?.task
+  const current = task?.id === 'compare' && task.modelId === m.id
+  const rows = info.results || []
+  const title = candidates.length > 1 ? '对比引擎' : '验证引擎'
+  const run = async () => {
+    if (
+      deep &&
+      !confirm(
+        '将从 2K 逐档验证到 ' +
+          k(contextSize) +
+          '，每档测试首中尾检索、追问和工具调用，可能耗时较长。只发送固定测试数据，随时可取消。继续吗？',
+      )
+    )
+      return
+    await s.act(
+      'compareCore',
+      { modelId: m.id, contextSize, deep, only: only || undefined },
+      '验证完成，未更改默认引擎',
+    )
+  }
+  const use = async (r, scope) => {
+    if (
+      scope === 'default' &&
+      !confirm('将 ' + r.name + ' 设为这个模型的默认引擎，保留已有手动窗口和参数。继续吗？')
+    )
+      return
+    const result = await s.act(
+      'useComparison',
+      { modelId: m.id, core: r.core, run: r.run, contextSize: r.contextSize, scope },
+      scope === 'once' ? '本次会话使用 ' + r.name : '已设为默认引擎',
+    )
+    if (result?.ok && scope === 'default') s.updateForm(m.id, {}, false)
+  }
+  const peak = (n) => (Number.isFinite(n) ? (n / 1024).toFixed(2) + ' GiB' : '未知')
+  const speed = (n) => (Number.isFinite(n) ? rate(n) + ' t/s' : '未知')
+  return (
+    <details className="validation">
+      <summary>
+        引擎对比与验证{rows.length ? ' · ' + new Date(rows[0].at).toLocaleDateString() : ''}
+      </summary>
+      <div className="flex">
+        <select
+          aria-label="验证引擎"
+          value={only}
+          disabled={busy}
+          onChange={(e) => setOnly(e.target.value)}
+        >
+          <option value="">全部可用 · {ready.length}</option>
+          {ready.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="验证方式"
+          value={deep ? 'deep' : 'quick'}
+          disabled={busy}
+          onChange={(e) => setDeep(e.target.value === 'deep')}
+        >
+          <option value="quick">快速验证</option>
+          <option value="deep">深度验证</option>
+        </select>
+        <select
+          aria-label="验证窗口"
+          disabled={busy}
+          value={contextSize || ''}
+          onChange={(e) => setLimit(+e.target.value)}
+        >
+          {tiers.map((n) => (
+            <option key={n} value={n}>
+              {deep ? '至 ' : ''}
+              {k(n)}
+            </option>
+          ))}
+        </select>
+        {current ? (
+          <Btn onClick={() => call('cancelCore')}>取消验证</Btn>
+        ) : (
+          <Btn disabled={busy || !contextSize || !candidates.length} onClick={run}>
+            {title}
+          </Btn>
+        )}
+      </div>
+      <small>
+        {current
+          ? task.stage
+          : deep
+            ? '从 2K 逐档增加输入，检查检索、追问和工具请求。失败后停止该引擎的更高档测试。'
+            : '相同文本、窗口与输出上限。短对话通过不代表已验证长输入。'}{' '}
+        使用已保存参数，峰值含其他程序。
+      </small>
+      {blocked.length > 0 && (
+        <details>
+          <summary>未参加的引擎 · {blocked.length}</summary>
+          {blocked.map((c) => (
+            <small key={c.id}>
+              {c.name} · {c.reason}
+            </small>
+          ))}
+        </details>
+      )}
+      {[...new Set(rows.map((r) => r.contextSize))].reverse().map((n) => {
+        const group = rows.filter((r) => r.contextSize === n)
+        const ranked = group
+          .filter((r) => r.ok && !r.unstable && !r.stale && r.tps > 0)
+          .sort((a, b) => b.tps - a.tps || a.firstMs - b.firstMs)
+        return (
+          <div className="trial-tier" key={n}>
+            <b>
+              {k(n)} · {group[0].deep ? '深度验证' : '快速验证'}
+            </b>
+            {group.map((r) => (
+              <div className="trial-result" key={r.core}>
+                <div className="flex">
+                  <b className="grow">
+                    {r.name}
+                    {ranked.length > 1 && ranked[0] === r ? ' · 同档最快' : ''}
+                  </b>
+                  {r.ok && !r.unstable && !r.stale && (
+                    <>
+                      <Btn kind="link" disabled={busy} onClick={() => use(r, 'once')}>
+                        仅本次使用
+                      </Btn>
+                      <Btn
+                        kind="link"
+                        disabled={busy || info.selected === r.core}
+                        onClick={() => use(r, 'default')}
+                      >
+                        设为默认
+                      </Btn>
+                    </>
+                  )}
+                </div>
+                <small>
+                  {r.version} ·{' '}
+                  {r.stale
+                    ? '结果已失效，请重新验证'
+                    : r.verified && r.ok
+                      ? '长输入已验证'
+                      : r.short
+                        ? '短对话通过'
+                        : '未通过'}
+                  {r.error ? ' · ' + r.error : ''}
+                </small>
+                {r.short && (
+                  <small>
+                    首字 {r.firstMs ? secs(r.firstMs) : '未知'} · 输入 {r.input ?? '未知'} tokens ·
+                    处理 {speed(r.pp)} · 生成 {speed(r.tps)}
+                  </small>
+                )}
+                <small>
+                  显存峰值 {peak(r.peakGpu)} · 内存峰值 {peak(r.peakRam)}
+                </small>
+                {r.deep && (
+                  <small>
+                    首中尾 {r.retrieval ? '通过' : '未验证'} · 追问 {r.followup ? '通过' : '未验证'}{' '}
+                    · 工具 {r.tools ? '通过' : '未验证'}
+                  </small>
+                )}
+                {r.deep && (
+                  <small>
+                    实际输入 {r.longInput ?? '未知'} / {r.followupInput ?? '未知'} /{' '}
+                    {r.toolInput ?? '未知'} tokens
+                  </small>
+                )}
+                {r.change != null && (
+                  <small>
+                    相比 {r.previous} 生成速度 {r.change > 0 ? '+' : ''}
+                    {r.change}%{r.change < 0 ? ' · 可在引擎详情切回旧版' : ''}
+                  </small>
+                )}
+              </div>
+            ))}
+          </div>
+        )
+      })}
+    </details>
   )
 }
 
 function ManagedSettings({ s, m }) {
   const d = s.data
-  const { selected, choice, core, copy } = engineFor(d, m)
+  const { selected, core, copy } = engineFor(d, m)
   const task = d.coreInfo?.task
   return (
     <section>
@@ -420,22 +891,6 @@ function ManagedSettings({ s, m }) {
           <>
             <p>文本副本</p>
             <code>{copy.file}</code>
-            {!core && (
-              <Btn
-                disabled={
-                  !!(s.busy || task || d.running.length || d.coreSession || !choice?.available)
-                }
-                onClick={() =>
-                  s.act(
-                    'compareCore',
-                    { modelId: m.id, contextSize: choice.window },
-                    '本次已使用通过实测的最快引擎',
-                  )
-                }
-              >
-                对比并启动最快
-              </Btn>
-            )}
           </>
         )}
         {core?.ready && (
@@ -443,11 +898,6 @@ function ManagedSettings({ s, m }) {
             测速
           </Btn>
         )}
-        {core?.comparison?.map((r) => (
-          <small key={r.core}>
-            {r.name} · {r.error || r.tps.toFixed(1) + ' 词元/秒'}
-          </small>
-        ))}
         {core?.measurement && <Measurements row={core.measurement} />}
       </details>
     </section>
@@ -703,7 +1153,9 @@ const coreHints = {
   strata: 'Qwen3.6 35B、Ornith',
   poly: '多架构 GGUF',
   basalt: 'Ada 显卡 · .basalt',
+  betelgeuse: 'Qwen3.5 / Qwen4 · 实验性',
   ninfer: 'Bonsai 27B · 纯文本',
+  magnitude: 'GGUF · 自动检测',
 }
 function CoreRow({ s, item, pending, caps, open, toggle }) {
   const { data: d } = s
@@ -728,7 +1180,7 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
       : ''
   const active = d.coreSession?.core === id
   const status = item.usingOriginal
-    ? '使用本机版'
+    ? '本机版已就绪'
     : !item.ready
       ? item.current
         ? '文件不完整'
@@ -739,14 +1191,19 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
           ? '已是最新'
           : '已安装'
   function install() {
-    const extra = native
-      ? '已包含所需依赖。安装成功后自动使用下载版。' +
-        (item.original ? '原文件会保留，可随时切回。' : '')
-      : id === 'strata'
-        ? ''
-        : ninfer
-          ? '另含转换器、分词器及独立 Python 依赖，请预留 8 GiB。'
-          : '另含服务代码、独立 Python 及依赖' + (item.extra ? '和 CUDA 运行库' : '') + '。'
+    const extra =
+      id === 'magnitude'
+        ? '仅安装官方命令行内核，按官方要求放在当前 Windows 用户目录。不安装桌面版，不修改 PATH。'
+        : native
+          ? '已包含所需依赖。安装成功后自动使用下载版。' +
+            (item.original ? '原文件会保留，可随时切回。' : '')
+          : id === 'betelgeuse'
+            ? '仅安装本机推理服务与依赖，暂不支持 Bonsai。'
+            : id === 'strata'
+              ? ''
+              : ninfer
+                ? '另含转换器、分词器及独立 Python 依赖，请预留 8 GiB。'
+                : '另含服务代码、独立 Python 及依赖' + (item.extra ? '和 CUDA 运行库' : '') + '。'
     if (
       !confirm(
         label +
@@ -754,35 +1211,78 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
           item.name +
           ' ' +
           item.latest +
-          '？\n优先通过国内镜像下载，校验后执行命令行自检。引擎包 ' +
+          (id === 'magnitude' && item.update
+            ? '？\n使用 Magnitude 官方命令更新，版本由官方服务管理。引擎包 '
+            : '？\n优先通过国内镜像下载，校验后执行命令行自检。引擎包 ') +
           sizes(item.size) +
           '。' +
           extra +
           '\n安装位置 ' +
-          info.root +
+          (item.installRoot || info.root) +
           '\n不下载模型，不启动桌面或浏览器。',
       )
     )
       return
+    const candidate =
+      id !== 'magnitude' &&
+      item.update &&
+      d.models.find((m) => d.modelEngines?.[m.id]?.checks?.some((c) => c.id === id && !c.reason))
+    const prior =
+      candidate &&
+      d.modelEngines[candidate.id].results?.find(
+        (r) => r.core === id && !r.deep && r.ok && !r.stale,
+      )
+    const verifySize = prior?.contextSize || 2048
+    const verifyModelId =
+      candidate &&
+      confirm(
+        '更新后用 ' +
+          title(candidate) +
+          ' 在 ' +
+          k(verifySize) +
+          ' 下验证新版加载和短对话？取消只更新，不启动模型。',
+      )
+        ? candidate.id
+        : undefined
     s.act(
       'installCore',
-      { core: id, key: item.key },
-      item.name + ' 已启用，请在「已安装」中选择模型',
+      { core: id, key: item.key, verifyModelId, verifySize },
+      item.name + ' 已安装，选择兼容模型即可启动',
     )
   }
-  const match = d.models.some((m) =>
-    d.modelEngines?.[m.id]?.options.some((o) => o.id === id && o.available),
+  const matches = d.models.filter(
+    (m) => !m.missing && d.modelEngines?.[m.id]?.options.some((o) => o.id === id && o.available),
   )
+  const match = matches.length > 0
+  const compatibility = !d.models.length
+    ? '尚未添加模型'
+    : match
+      ? matches.length + (id === 'magnitude' ? ' 个候选模型' : ' 个兼容模型')
+      : d.models.some((m) => m.missing || !d.modelEngines?.[m.id]?.checks?.some((c) => c.id === id))
+        ? '尚未完成检测'
+        : '现有模型不兼容'
+  const download = label && !item.blocked && (
+    <Btn
+      icon="down"
+      kind={item.usingOriginal ? '' : 'primary'}
+      disabled={updating || !item.latest || !(item.installRoot || info.root)}
+      onClick={install}
+    >
+      {label}
+    </Btn>
+  )
+  const select = (m) => s.useEngine(m.id, id)
   const running =
     active || d.running.some((r) => d.models.find((m) => m.id === r.id)?.launch?.engine === id)
-  const issue = item.blocked || item.error
+  const issue = item.runtimeIssue || item.blocked || item.error
+  const unavailable = item.runtimeIssue || (!available && item.blocked)
   const stage = active
     ? d.coreSession.stage
     : running
       ? '运行中'
       : task
         ? '处理中'
-        : item.blocked
+        : unavailable
           ? '不支持'
           : item.error && !item.latest && !available && !item.current
             ? '检查失败'
@@ -808,7 +1308,10 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
             <Icon name="chevron" />
             <b>{item.name}</b>
           </span>
-          <span className="core-hint">{coreHints[id] || item.models}</span>
+          <span className="core-hint">
+            {available && !unavailable ? compatibility + ' · ' : ''}
+            {coreHints[id] || item.models}
+          </span>
           <span
             className={
               'state ' +
@@ -816,7 +1319,7 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
                 ? 'loading'
                 : running
                   ? 'ready'
-                  : item.blocked || (item.error && !item.latest && !available)
+                  : unavailable || (item.error && !item.latest && !available)
                     ? 'core-issue'
                     : available
                       ? 'ready'
@@ -830,18 +1333,15 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
         <div className="core-action">
           {task ? (
             <Btn onClick={() => call('cancelCore')}>取消</Btn>
-          ) : label && !item.blocked ? (
+          ) : download && !item.usingOriginal ? (
+            download
+          ) : available && match && !unavailable ? (
             <Btn
-              icon="down"
-              kind="primary"
-              disabled={updating || !item.latest || !info.root}
-              onClick={install}
+              kind="link"
+              disabled={!!s.busy}
+              onClick={() => (matches.length === 1 ? select(matches[0]) : toggle())}
             >
-              {label}
-            </Btn>
-          ) : available && match && !item.blocked ? (
-            <Btn kind="link" onClick={() => s.go('library')}>
-              去选模型
+              {matches.length === 1 ? '去使用' : open ? '收起' : '选择模型'}
             </Btn>
           ) : (
             <Btn kind="plain" aria-expanded={open} aria-controls={summaryId} onClick={toggle}>
@@ -862,11 +1362,34 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
         </div>
       )}
       <div id={summaryId} className="core-detail" hidden={!open}>
+        {item.usingOriginal && download}
+        {item.runtimeIssue && item.runtimeIssue !== item.blocked && (
+          <small className="core-issue">{item.runtimeIssue}</small>
+        )}
         {item.blocked && <small className="core-issue">{item.blocked}</small>}
         {item.error && item.error !== item.blocked && (
           <small className="core-issue">{item.error}</small>
         )}
+        {match && (
+          <div className="compatible-models">
+            <b>用 {item.name} 启动</b>
+            {matches.map((m) => (
+              <Btn key={m.id} title={m.path} disabled={!!s.busy} onClick={() => select(m)}>
+                {title(m)}
+                <Icon name="chevron" />
+              </Btn>
+            ))}
+          </div>
+        )}
         <small>{item.models}</small>
+        {id === 'magnitude' && (
+          <details id="magnitude-detail">
+            <summary>
+              使用已有服务{d.connections?.some((c) => c.source === 'Magnitude') ? ' · 已接入' : ''}
+            </summary>
+            <ExternalForm s={s} magnitude={true} />
+          </details>
+        )}
         <small>
           {item.repo}
           {features ? ' · ' + features : ''}
@@ -880,11 +1403,6 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
         {item.original && <small>本机版　{item.original}</small>}
         {item.dir && <small>安装位置　{item.dir}</small>}
         <div className="flex">
-          {available && !match && !item.blocked && (
-            <Btn kind="link" onClick={() => s.go('add')}>
-              添加模型
-            </Btn>
-          )}
           {item.original && item.ready && (
             <Btn
               disabled={updating}
@@ -930,8 +1448,18 @@ function CoreList({ s, caps }) {
   }
   useEffect(() => {
     if (info && !info.error && !info.task) check(false)
-  }, [])
-  if (info?.error) return <section role="alert">{info.error}</section>
+  }, [s.data.hardware?.id])
+  if (info?.error)
+    return (
+      <section className="core-list">
+        <h3>推理引擎</h3>
+        <p role="alert">{info.error}</p>
+        <details>
+          <summary>使用已有 Magnitude 服务</summary>
+          <ExternalForm s={s} magnitude={true} />
+        </details>
+      </section>
+    )
   if (!info) return <section>请重新启动 Harness 加载引擎管理功能。</section>
   return (
     <section className="core-list">
@@ -946,23 +1474,32 @@ function CoreList({ s, caps }) {
         </Btn>
       </div>
 
+      <small className="core-note">
+        安装后，去「已安装」选模型、换引擎，直接启动即可。可选引擎取决于模型和设备。
+      </small>
       {(s.data.running.length > 0 ||
         s.data.stale?.length > 0 ||
         s.data.coreSession ||
         s.data.benchmark) && (
-        <small className="core-note">请先停止模型或跑分，再安装或切换引擎。</small>
+        <small className="core-note">
+          安装或更新前请先停止模型和跑分。更换已装引擎可直接在模型页操作。
+        </small>
       )}
-      {info.items.map((item) => (
-        <CoreRow
-          key={item.id}
-          s={s}
-          item={item}
-          pending={pending}
-          caps={caps}
-          open={expanded === item.id}
-          toggle={() => expand((old) => (old === item.id ? null : item.id))}
-        />
-      ))}
+      {[...info.items]
+        .sort(
+          (a, b) => Number(!!(b.ready || b.usingOriginal)) - Number(!!(a.ready || a.usingOriginal)),
+        )
+        .map((item) => (
+          <CoreRow
+            key={item.id}
+            s={s}
+            item={item}
+            pending={pending}
+            caps={caps}
+            open={expanded === item.id}
+            toggle={() => expand((old) => (old === item.id ? null : item.id))}
+          />
+        ))}
       <details className="engine-footer">
         <summary>
           国内镜像优先 · 自动切换
@@ -1003,27 +1540,14 @@ function CoreSession({ s }) {
           {m.ready ? '停止' : '取消启动'}
         </Btn>
       </div>
-      {m.comparison?.map((r) => (
-        <small key={r.core}>
-          {r.name} ·{' '}
-          {r.error || r.tps.toFixed(1) + ' 词元/秒 · 首字 ' + Math.round(r.firstMs) + ' ms'}
-        </small>
-      ))}
       {m.measurement && <Measurements row={m.measurement} />}
     </div>
   )
 }
 
 function Connections({ s }) {
-  const { data: d } = s
-  const [source, setSource] = useState('Strata'),
-    [port, setPort] = useState('8080'),
-    [id, setId] = useState(''),
-    [ids, setIds] = useState([]),
-    [context, setContext] = useState(''),
-    [caps, show] = useState(null),
-    [error, fail] = useState(''),
-    [loading, wait] = useState(false)
+  const d = s.data
+  const [caps, show] = useState(null)
   useEffect(() => {
     let active = true
     call('engines').then((r) => {
@@ -1033,148 +1557,219 @@ function Connections({ s }) {
       active = false
     }
   }, [d.serverExe, d.tandemExe])
-  async function find() {
-    wait(true)
-    fail('')
-    setId('')
-    setIds([])
-    const r = await call('discover', { port: Number(port) })
-    wait(false)
-    if (!r.ok) return fail('未连接。请检查服务和端口。' + r.error)
-    setIds(r.ids)
-    setId(r.ids[0])
-  }
+
   return (
     <div className="panel engines">
       <CoreList s={s} caps={caps} />
       <section className="manual-connect">
         <details>
-          <summary>高级 · 手动接入其他本机服务</summary>
-          <small>
-            仅接入已加载模型、只监听 127.0.0.1 的 OpenAI 兼容服务。插件不传递密钥，
-            请保留对外服务的认证。断开连接不会停止外部程序。
-          </small>
+          <summary>其他本机服务</summary>
+          <ExternalForm s={s} magnitude={false} />
+        </details>
+      </section>
+    </div>
+  )
+}
+function ExternalForm({ s, magnitude }) {
+  const d = s.data
+  const [source, setSource] = useState(
+      magnitude ? 'Magnitude' : d.sources?.find((x) => x !== 'Magnitude') || '其他本地引擎',
+    ),
+    [port, setPort] = useState(magnitude ? '10100' : '8080'),
+    [id, setId] = useState(''),
+    [ids, setIds] = useState([]),
+    [context, setContext] = useState(''),
+    [error, fail] = useState(''),
+    [loading, wait] = useState(false)
+
+  async function find() {
+    wait(true)
+    fail('')
+    setId('')
+    setIds([])
+    const r = await call('discover', { port: Number(port), source })
+    wait(false)
+    if (!r.ok) return fail('未连接。请检查服务和端口。' + r.error)
+    setIds(r.ids)
+    setId(r.ids[0])
+  }
+
+  return (
+    <>
+      {source === 'Magnitude' && (
+        <p>
+          先启动 Magnitude Desktop 或运行 <code>magnitude serve</code>
+          ，再检测模型。加载、设备与窗口由 Magnitude 管理。{' '}
+          <a
+            href="https://docs.magnitude.dev/installation/cli-only"
+            rel="noreferrer"
+            target="_blank"
+          >
+            安装说明
+          </a>
+        </p>
+      )}
+      {!magnitude && (
+        <small>
+          仅接入监听 127.0.0.1 的本机兼容服务。插件不传递密钥，
+          请保留对外服务的认证。断开连接不会停止外部程序。
+        </small>
+      )}
+      <div className="fields">
+        {!magnitude && (
+          <label>
+            引擎名称
+            <select
+              value={source}
+              disabled={loading}
+              onChange={(e) => {
+                setSource(e.target.value)
+                setPort(e.target.value === 'Magnitude' ? '10100' : '8080')
+                setIds([])
+                setId('')
+                setContext('')
+                fail('')
+              }}
+            >
+              {d.sources
+                ?.filter((n) => n !== 'Magnitude')
+                .map((n) => (
+                  <option key={n}>{n}</option>
+                ))}
+            </select>
+          </label>
+        )}
+        <label>
+          {magnitude ? '本机端口（默认 10100）' : '本机端口'}
+          <input
+            aria-label={magnitude ? 'Magnitude 本机端口' : '其他服务端口'}
+            value={port}
+            type="number"
+            min="1024"
+            max="65535"
+            disabled={loading}
+            onChange={(e) => {
+              setPort(e.target.value)
+              setContext('')
+              setId('')
+              setIds([])
+            }}
+          />
+        </label>
+      </div>
+      <Btn disabled={!!s.busy || loading} onClick={find} icon="search">
+        {loading ? '检测中…' : '检测模型'}
+      </Btn>
+      {error && <p role="alert">{error}</p>}
+      {!!ids.length && (
+        <>
           <div className="fields">
             <label>
-              引擎名称
-              <select value={source} disabled={loading} onChange={(e) => setSource(e.target.value)}>
-                {d.sources?.map((n) => (
+              服务模型
+              <select value={id} onChange={(e) => setId(e.target.value)}>
+                {ids.map((n) => (
                   <option key={n}>{n}</option>
                 ))}
               </select>
             </label>
             <label>
-              本机端口
+              实际上下文（K）
               <input
-                value={port}
                 type="number"
-                min="1024"
-                max="65535"
-                disabled={loading}
-                onChange={(e) => {
-                  setPort(e.target.value)
-                  setId('')
-                  setIds([])
-                }}
+                min=".5"
+                step=".5"
+                max="1024"
+                value={context}
+                placeholder="按外部引擎实际设置填写"
+                onChange={(e) => setContext(e.target.value)}
               />
             </label>
           </div>
-          <Btn disabled={!!s.busy || loading} onClick={find} icon="search">
-            {loading ? '检测中…' : '检测模型'}
+          <Btn
+            kind="primary"
+            disabled={!!s.busy || !id || !(Number(context) >= 0.5)}
+            onClick={async () => {
+              const r = await s.act(
+                'attach',
+                {
+                  source,
+                  port: Number(port),
+                  remoteId: id,
+                  contextSize: Number(context) * 1024,
+                },
+                '已接入对话模型菜单',
+              )
+              if (r?.ok) {
+                setId('')
+                setIds([])
+              }
+            }}
+          >
+            接入对话
           </Btn>
-          {error && <p role="alert">{error}</p>}
-          {!!ids.length && (
-            <>
-              <div className="fields">
-                <label>
-                  服务模型
-                  <select value={id} onChange={(e) => setId(e.target.value)}>
-                    {ids.map((n) => (
-                      <option key={n}>{n}</option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  实际上下文（K）
-                  <input
-                    type="number"
-                    min=".5"
-                    step=".5"
-                    max="1024"
-                    value={context}
-                    placeholder="按外部引擎实际设置填写"
-                    onChange={(e) => setContext(e.target.value)}
-                  />
-                </label>
+        </>
+      )}
+
+      {d.connections
+        ?.filter((c) => (c.source === 'Magnitude') === magnitude)
+        .map((c) => (
+          <section key={c.id}>
+            <div className="flex">
+              <div className="grow">
+                <b>
+                  {c.source} · {c.name}
+                </b>
+                <small>
+                  127.0.0.1:{c.port} · {k(c.launch.contextSize)} · {c.remoteId}
+                </small>
               </div>
               <Btn
-                kind="primary"
-                disabled={!!s.busy || !id || !(Number(context) >= 0.5)}
-                onClick={async () => {
-                  const r = await s.act(
-                    'attach',
-                    {
-                      source,
-                      port: Number(port),
-                      remoteId: id,
-                      contextSize: Number(context) * 1024,
-                    },
-                    '已接入对话模型菜单',
-                  )
-                  if (r?.ok) {
-                    setId('')
-                    setIds([])
-                  }
-                }}
+                disabled={!!s.busy}
+                onClick={() => s.act('checkExternal', { id: c.id }, '测速完成')}
               >
-                接入对话
+                测速
               </Btn>
-            </>
-          )}
-        </details>
-      </section>
-      {d.connections?.map((c) => (
-        <section key={c.id}>
-          <div className="flex">
-            <div className="grow">
-              <b>
-                {c.source} · {c.name}
-              </b>
-              <small>
-                127.0.0.1:{c.port} · {k(c.launch.contextSize)} · {c.remoteId}
-              </small>
+              <Btn
+                kind="plain"
+                disabled={!!s.busy}
+                onClick={() => s.act('detach', { id: c.id }, '已断开，外部服务保持运行')}
+              >
+                断开
+              </Btn>
             </div>
-            <Btn
-              disabled={!!s.busy}
-              onClick={() => s.act('checkExternal', { id: c.id }, '测速完成')}
-            >
-              测速
-            </Btn>
-            <Btn
-              kind="plain"
-              disabled={!!s.busy}
-              onClick={() => s.act('detach', { id: c.id }, '已断开，外部服务保持运行')}
-            >
-              断开
-            </Btn>
-          </div>
-          {c.measurement && (
-            <>
-              <Measurements row={c.measurement} />
-              <small>
-                {c.measurement.estimated ? '按流式用量和耗时估算，输入含首字开销 · ' : ''}
-                {new Date(c.measurement.at).toLocaleString()}
-              </small>
-            </>
-          )}
-          {d.syncErrors[c.id] && <small>{d.syncErrors[c.id]}</small>}
-        </section>
-      ))}
-    </div>
+            {c.measurement && (
+              <>
+                <Measurements row={c.measurement} />
+                <small>
+                  {c.measurement.estimated ? '按流式用量和耗时估算，输入含首字开销 · ' : ''}
+                  {new Date(c.measurement.at).toLocaleString()}
+                </small>
+              </>
+            )}
+            {d.syncErrors[c.id] && <small>{d.syncErrors[c.id]}</small>}
+          </section>
+        ))}
+    </>
   )
 }
-
 const emptyDraft = {}
+function ProjectorPicker({ plan, value, select }) {
+  if (!plan.projectors?.length || (plan.projectors.length === 1 && plan.mmprojAvailable && !value))
+    return null
+  return (
+    <label className="projector-picker">
+      视觉投影器
+      <select value={value || ''} onChange={(e) => select(e.target.value || null)}>
+        <option value="">自动匹配（无法确定时仅用文本）</option>
+        {plan.projectors.map((name) => (
+          <option key={name} value={name}>
+            {name}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
 function Settings({ s, m, live }) {
   const p = m.launch || {}
   const id = m.id
@@ -1189,6 +1784,7 @@ function Settings({ s, m, live }) {
     drafts: m.drafts || 1,
     draftWindow: m.draftWindow || 0,
     attachProjector: !!p.mmproj,
+    projectorName: m.projectorName || null,
     disableThinking: !!(m.disableThinking ?? p.disableThinking),
     speculative: m.speculative ?? p.manualSpeculative ?? !!p.speculative,
     label: m.archLabel || '',
@@ -1233,7 +1829,7 @@ function Settings({ s, m, live }) {
       active = false
       clearTimeout(timer)
     }
-  }, [draft, dirty, saving, id, m.contextSize])
+  }, [draft, dirty, saving, id, m.contextSize, s.data.hardware?.id])
   const plan = preview?.plan || p
   const invalid =
     preview &&
@@ -1387,7 +1983,11 @@ function Settings({ s, m, live }) {
         <div className="estimate prediction flex">
           <div className="grow">
             {live && dirty ? '重启后模型预计占用' : '模型预计占用'}
-            {hw?.backend === 'cpu' || plan.gpuLayers === 0 ? '内存' : '显存'}{' '}
+            {hw?.backend === 'cpu' || plan.gpuLayers === 0
+              ? '内存'
+              : hw?.memoryKind === 'dedicated'
+                ? '显存'
+                : '设备内存'}{' '}
             {sizes(plan.estimatedVramBytes)}
             <small>
               自动 {k(plan.recommended)} · 权重及视觉 {sizes(plan.weightsBytes)} · KV{' '}
@@ -1406,6 +2006,11 @@ function Settings({ s, m, live }) {
         text="思考模式"
         checked={!v.disableThinking}
         onChange={(x) => change({ disableThinking: !x })}
+      />
+      <ProjectorPicker
+        plan={plan}
+        value={v.projectorName}
+        select={(name) => change({ projectorName: name, attachProjector: !!name })}
       />
       <Toggle
         text="视觉输入"
@@ -1446,11 +2051,409 @@ function Settings({ s, m, live }) {
   )
 }
 
+function Queue({ s }) {
+  const { tasks, paused, rate } = s.data.transfers
+  const set = async (patch) => {
+    const r = await call('transferSettings', patch)
+    if (!r.ok) s.say({ msg: r.error, warn: true })
+    await s.refresh()
+  }
+  return (
+    <details className="validation">
+      <summary>
+        下载队列 · {paused ? '已暂停 · ' : ''}
+        {tasks.length} 项{rate ? ' · ' + rate + ' MiB/s' : ''}
+      </summary>
+      <div className="flex">
+        <Btn onClick={() => set({ paused: !paused })}>{paused ? '继续队列' : '暂停队列'}</Btn>
+        <select aria-label="下载限速" value={rate} onChange={(e) => set({ rate: +e.target.value })}>
+          {[0, 1, 2, 5, 10, 20, 50, 100].map((n) => (
+            <option key={n} value={n}>
+              {n ? n + ' MiB/s' : '不限速'}
+            </option>
+          ))}
+        </select>
+      </div>
+      <small>
+        控制插件下载的模型、引擎和依赖。解压、验证及独立 Python
+        安装不受限速和暂停控制。设置在重启后重置。
+      </small>
+      {tasks.map(({ kind, name }, i) => (
+        <div className="flex" key={name}>
+          <small className="grow">
+            {i + 1}. {kind} · {name}
+          </small>
+          <Btn
+            disabled={
+              kind === '模型' &&
+              !s.data.jobs.some((j) => j.alias === name && ['queued', 'running'].includes(j.state))
+            }
+            onClick={async () => {
+              await call(kind === '模型' ? 'downloadCancel' : 'cancelCore', { alias: name })
+              await s.refresh()
+            }}
+          >
+            取消
+          </Btn>
+        </div>
+      ))}
+    </details>
+  )
+}
+function Storage({ s, m, done }) {
+  const [dir, setDir] = useState(s.data.downloadDir || ''),
+    [found, show] = useState(null),
+    [added, setAdded] = useState(null),
+    [duplicates, hash] = useState(false)
+  async function scan() {
+    setAdded(null)
+    const r = await s.act('scan', { path: dir, duplicates })
+    if (r?.ok) show(r)
+  }
+  async function change(action, id = m.id) {
+    const r = await s.act('previewStorage', { action, id, dir })
+    if (
+      !r?.ok ||
+      !confirm(
+        [
+          action === 'trash'
+            ? '从列表移除并移入 .dsh-trash，仍占用磁盘空间。'
+            : '复制并校验后移除原文件。',
+          r.from,
+          sizes(r.st.size),
+          '→ ' + r.dest,
+          '只处理此文件，确认继续？',
+        ].join('\n'),
+      )
+    )
+      return
+    const result = await s.act(
+      'applyStorage',
+      { id, token: r.token },
+      action === 'trash' ? '已移入本机回收目录' : '迁移完成',
+    )
+    if (result?.ok) show(null)
+  }
+  return (
+    <details className="validation" open={!m}>
+      <summary>{m ? '迁移或删除文件' : '扫描本机模型'}</summary>
+      <input
+        aria-label={m ? '迁移目标目录' : '扫描目录'}
+        placeholder="已有目录的完整路径"
+        value={dir}
+        disabled={!!s.busy}
+        onChange={(e) => {
+          setDir(e.target.value)
+          show(null)
+        }}
+      />
+      {m ? (
+        <>
+          <small>只处理已停止的单文件模型，投影器和转换副本需单独管理。</small>
+          <div className="flex">
+            <Btn disabled={!!s.busy || !dir} onClick={() => change('move')}>
+              预览迁移
+            </Btn>
+            <Btn kind="plain danger" disabled={!!s.busy} onClick={() => change('trash')}>
+              预览删除
+            </Btn>
+          </div>
+        </>
+      ) : (
+        <>
+          <Toggle
+            checked={duplicates}
+            disabled={!!s.busy}
+            text="核对同体积文件的 SHA-256"
+            hint="会完整读取同体积的单文件模型，可能耗时较长。"
+            onChange={(v) => {
+              hash(v)
+              show(null)
+            }}
+          />
+          <Btn disabled={!!s.busy || !dir} onClick={scan}>
+            {s.busy === 'scan' ? '正在扫描…' : '扫描目录'}
+          </Btn>
+          {found && (
+            <small role="status">
+              {found.rows.length} 个候选 · 跳过 {found.skipped} 项
+              {found.limited ? ' · 已达扫描上限，请选子目录' : ''}
+            </small>
+          )}
+          {found?.reasons?.length > 0 && (
+            <details>
+              <summary>
+                查看跳过原因{found.skipped > found.reasons.length ? '（前 100 项）' : ''}
+              </summary>
+              {found.reasons.map((row) => (
+                <p key={row.path} title={row.path}>
+                  {file(row.path)} · {row.reason}
+                </p>
+              ))}
+            </details>
+          )}
+          {found?.rows.map((row) => (
+            <div key={row.path} className="job">
+              <div className="flex">
+                <div className="grow">
+                  <b title={file(row.path)}>{row.name || file(row.path)}</b>
+                  <small>
+                    {row.quant ? row.quant + ' · ' : ''}
+                    {row.architecture} · {row.split ? '首片 ' : ''}
+                    {sizes(row.size)}
+                  </small>
+                </div>
+                {added?.path === row.path ? (
+                  <Btn kind="primary" onClick={() => done(added.id)}>
+                    去启动
+                  </Btn>
+                ) : row.id || s.data.models.some((x) => x.path === row.path) ? (
+                  <small>已添加</small>
+                ) : (
+                  <Btn
+                    disabled={!!s.busy}
+                    onClick={async () => {
+                      const r = await s.act('add', { path: row.path })
+                      if (r?.ok) setAdded({ id: r.id, path: row.path })
+                    }}
+                  >
+                    原地添加
+                  </Btn>
+                )}
+              </div>
+              {added?.path === row.path && (
+                <div className="flex">
+                  <small className="grow">已添加到模型库，原文件未移动。</small>
+                  <Btn kind="link" onClick={() => setAdded(null)}>
+                    继续添加
+                  </Btn>
+                </div>
+              )}
+              <details>
+                <summary>文件路径</summary>
+                <small>{row.path}</small>
+              </details>
+              {row.duplicate && <small>内容相同 · {row.duplicate}</small>}
+              {row.duplicate && row.id && (
+                <Btn disabled={!!s.busy} onClick={() => change('trash', row.id)}>
+                  预览移除重复项
+                </Btn>
+              )}
+            </div>
+          ))}
+        </>
+      )}
+    </details>
+  )
+}
+function Troubleshoot({ s, m, live, managed }) {
+  const [names, setNames] = useState((m.preferredTools || []).join(', ')),
+    [info, setInfo] = useState()
+  const tools = names
+    .trim()
+    .split(/[\s,，]+/)
+    .filter(Boolean)
+  const issue = info?.issue
+  async function check() {
+    const r = await call('diagnose', { id: m.id })
+    if (r.ok) setInfo(r)
+    else s.say({ warn: true, msg: r.error })
+  }
+  const repair = issue?.repair === 'port' ? '重新分配端口' : '恢复自动上下文'
+  return (
+    <details className="validation">
+      <summary>故障诊断与工具</summary>
+      {m.chatTimings?.length > 0 && (
+        <div className="perf">
+          <b>近期对话耗时</b>
+          {m.chatTimings.map((row, i) => (
+            <div className="job" key={i}>
+              {row.turn === 1 ? '首轮' : '第 ' + row.turn + ' 轮'} ·{' '}
+              {s.data.coreInfo?.items.find((x) => x.id === row.engine)?.name || row.engine} ·{' '}
+              {new Date(row.at).toLocaleTimeString()}
+              <small>
+                请求准备 {row.prepareMs} ms · 首字等待 {row.firstMs} ms · 正文生成{' '}
+                {row.generationMs} ms
+              </small>
+              <small>
+                输入 {row.input ?? '—'} token · 缓存命中 {row.cached ?? '—'} · 输出{' '}
+                {row.output ?? '—'} token
+              </small>
+              <small>
+                系统提示 {row.systemChars} 字符 · {row.tools} 个工具
+              </small>
+            </div>
+          ))}
+          <small>
+            仅统计每轮第一个请求。首字等待包含思考，正文生成从首段文字算到末段。未报告的用量显示为
+            —。
+          </small>
+        </div>
+      )}
+      <div className="flex">
+        <Btn onClick={check}>检查近期错误</Btn>
+        {!managed && issue?.repair && (
+          <Btn
+            disabled={!!s.busy || !!live}
+            onClick={async () => {
+              if (!confirm(repair + '并同步模型菜单？')) return
+              const r = await s.act(
+                issue.repair === 'port' ? 'repairPort' : 'setContext',
+                { id: m.id, onlyIfStopped: true, contextSize: null },
+                '已更新设置',
+              )
+              if (r?.ok) setInfo(null)
+            }}
+          >
+            {repair}
+          </Btn>
+        )}
+      </div>
+      {issue && (
+        <div className="perf">
+          <b>
+            {issue.title} {issue.detail}
+          </b>
+          <small>{issue.advice}</small>
+          {info.text && (
+            <details>
+              <summary>查看脱敏日志</summary>
+              <pre>{info.text}</pre>
+              <small>分享前请检查是否仍含私人内容。</small>
+            </details>
+          )}
+        </div>
+      )}
+      <label>
+        本模型优先保留的工具
+        <input
+          placeholder="工具名，用逗号分隔"
+          value={names}
+          onChange={(e) => setNames(e.target.value)}
+        />
+      </label>
+      <div className="flex">
+        <select aria-label="任务预设" value="" onChange={(e) => setNames(e.target.value)}>
+          <option value="" disabled>
+            按任务填入
+          </option>
+          <option value="read, search, grep, list">查找资料</option>
+          <option value="read, write, edit, exec, run_code, apply_patch">编程</option>
+          <option value="browser, web_search, web_fetch">网页检索</option>
+        </select>
+        <Btn onClick={() => setNames('')}>清空</Btn>
+        <Btn
+          disabled={!!s.busy || tools.length > 32}
+          onClick={() => s.act('toolPolicy', { id: m.id, names: tools }, '下次任务生效')}
+        >
+          保存优先工具
+        </Btn>
+      </div>
+      <small>
+        预设可编辑，请按实际工具名调整。只从可用工具中选择，超出预算仍会精简。切回云端时解除本地限制。
+      </small>
+    </details>
+  )
+}
+function Automation({ s, m, live }) {
+  const d = s.data,
+    busy = !!s.busy
+  const allowed = d.streamHook && !m.lanAccess && !m.preferredCore && m.format !== 'basalt'
+  const save = (patch) =>
+    s.act('lifecycle', {
+      id: m.id,
+      wake: !!m.wake,
+      idleMinutes: m.idleMinutes ?? 10,
+      switchIdle: !!m.switchIdle,
+      ...patch,
+    })
+  const info = d.modelEngines?.[m.id]
+  const core = d.coreSession?.id === m.id ? d.coreSession.core : info?.selected
+  const probe = info?.probe?.core === core ? info.probe : null
+  return (
+    <details className="validation">
+      <summary>按需唤醒与能力检测</summary>
+      {allowed ? (
+        <>
+          <Toggle
+            text="收到本地请求时启动"
+            checked={m.wake}
+            disabled={busy}
+            onChange={(wake) => save({ wake })}
+            hint="只自动卸载由请求唤醒的模型。手动启动的模型仍需手动停止。"
+          />
+          {m.wake && (
+            <>
+              <label>
+                闲置卸载
+                <select
+                  value={m.idleMinutes ?? 10}
+                  disabled={busy}
+                  onChange={(e) => save({ idleMinutes: +e.target.value })}
+                >
+                  {[0, 1, 5, 10, 15, 30, 60].map((x) => (
+                    <option key={x} value={x}>
+                      {x ? x + ' 分钟' : '不卸载'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <Toggle
+                text="允许切换空闲的自动启动模型"
+                checked={m.switchIdle}
+                disabled={busy}
+                onChange={(switchIdle) => save({ switchIdle })}
+              />
+            </>
+          )}
+        </>
+      ) : (
+        <small>按需唤醒仅适用于支持请求钩子的本机独占 llama.cpp 或 tandem.cpp。</small>
+      )}
+      <small>
+        {Object.entries({
+          text: '文本',
+          image: '图片',
+          thinking: '思考',
+          tools: '工具',
+          json: '结构化输出',
+        })
+          .map(
+            ([k, label]) =>
+              label + ' ' + (probe?.[k] == null ? '未测' : probe[k] ? '通过' : '未通过'),
+          )
+          .join(' · ')}
+      </small>
+      {probe && (
+        <small>
+          上次实测 · {k(probe.contextSize)} · {new Date(probe.at).toLocaleString()}
+        </small>
+      )}
+      {d.probing === m.id ? (
+        <Btn onClick={() => call('cancelProbe')}>取消检测</Btn>
+      ) : (
+        <Btn
+          disabled={busy || live?.phase !== 'ready' || d.activeRequests?.includes(m.id)}
+          onClick={() => s.act('capabilities', { id: m.id }, '能力检测完成')}
+        >
+          检测运行中的模型
+        </Btn>
+      )}
+      <small>只用固定测试数据，不实际执行工具。图片检测需加载投影器。</small>
+    </details>
+  )
+}
 function Details({ s, m }) {
   const { data: d } = s
   const id = m.id,
     { live, core, managed } = engineFor(d, m),
     p = m.launch || {}
+  const [draft, stage] = useState(s.intent?.id === id ? s.intent.engine : null)
+  const starting = s.launching?.id === id ? s.launching : null
+  const { selected, options, choice } = engineFor(d, m)
+  const pending =
+    options.find((o) => o.available && o.id === draft && draft !== selected) ||
+    (!live && !choice?.available ? options.find((o) => o.available) : null)
   const [log, setLog] = useState(null),
     [label, setLabel] = useState(m.archLabel || '')
   async function logs() {
@@ -1471,16 +2474,33 @@ function Details({ s, m }) {
     <div className="panel">
       <section>
         <div className="flex">
-          <State live={live} />
+          <State live={starting || live?.phase === 'loading' ? { phase: 'loading' } : live} />
           <small className="grow">
-            {live?.readyAt
-              ? '启动用时 ' + ((live.readyAt - live.since) / 1000).toFixed(1) + ' 秒'
-              : ''}
+            {starting || live?.phase === 'loading' ? (
+              <>
+                {core?.stage || (live?.phase === 'loading' ? '加载与对话自检' : '准备启动')} ·{' '}
+                <Elapsed since={starting?.since || live.since} />
+              </>
+            ) : live?.readyAt ? (
+              '启动用时 ' + ((live.readyAt - live.since) / 1000).toFixed(1) + ' 秒'
+            ) : (
+              ''
+            )}
           </small>
         </div>
-        <h2>{title(m)}</h2>
+        <h2 title={m.name}>{title(m)}</h2>
+        {m.display?.quant && !title(m).includes(m.display.quant) && (
+          <small>{m.display.quant}</small>
+        )}
 
-        <EnginePicker s={s} m={m} />
+        <EnginePicker s={s} m={m} pending={pending} stage={stage} />
+        {!pending && (
+          <>
+            <Validation key={m.id + ':' + d.hardware?.id} s={s} m={m} />
+            <Automation s={s} m={m} live={live} />
+            <Troubleshoot key={id} s={s} m={m} live={live} managed={managed} />
+          </>
+        )}
         <details className="model-info">
           <summary>模型信息</summary>
           <small className="path" title={m.path}>
@@ -1525,7 +2545,7 @@ function Details({ s, m }) {
         {log !== null && (
           <>
             <div className="flex">
-              <b className="grow">最近日志</b>
+              <b className="grow">最近日志（已脱敏）</b>
               <Btn icon="refresh" title="刷新日志" onClick={logs} />
               <Btn icon="close" title="关闭日志" onClick={() => setLog(null)} />
             </div>
@@ -1539,7 +2559,7 @@ function Details({ s, m }) {
           </>
         )}
       </section>
-      {managed ? (
+      {pending ? null : managed ? (
         <ManagedSettings s={s} m={m} />
       ) : (
         <section>
@@ -1578,6 +2598,7 @@ function Details({ s, m }) {
           <p>模型路径</p>
           <code>{m.path}</code>
           <Copy value={m.path} />
+          {!pending && <Storage key={id + '-storage'} s={s} m={m} />}
           {!managed && (
             <>
               <p>{engineName(p.engine)}</p>
@@ -1637,9 +2658,17 @@ function Library({ s, active, choose, add }) {
         <Icon name="cube" />
         <h2>添加第一个本地模型</h2>
         <p>选择已有的 GGUF 或 .basalt 文件，或去模型市场下载。</p>
-        <Btn kind="primary" icon="folder" onClick={add}>
-          选择文件
-        </Btn>
+        <div className="flex">
+          <Btn kind="primary" icon="folder" onClick={add}>
+            选择文件
+          </Btn>
+          <Btn icon="search" onClick={() => s.go('scan')}>
+            扫描本机模型
+          </Btn>
+          <Btn icon="down" onClick={() => s.go('market')}>
+            去模型市场
+          </Btn>
+        </div>
       </div>
     )
   return (
@@ -1668,12 +2697,21 @@ function Library({ s, active, choose, add }) {
                 <div className="flex">
                   <Icon name="cube" />
                   <span className="grow">{x.archLabel || x.architecture}</span>
-                  {x.missing ? '文件缺失' : <State live={live} />}
+                  {x.missing ? (
+                    '文件缺失'
+                  ) : (
+                    <State live={s.launching?.id === x.id ? { phase: 'loading' } : live} />
+                  )}
                 </div>
                 <strong>{title(x)}</strong>
                 <small>
+                  {x.display?.quant && !title(x).includes(x.display.quant)
+                    ? x.display.quant + ' · '
+                    : ''}
                   {sizes(x.sizeBytes)} · {core?.source || choice?.name} ·{' '}
-                  {k(core?.contextSize || choice?.window)}
+                  {choice?.automatic && !core?.contextSize
+                    ? '自动'
+                    : k(core?.contextSize || choice?.window)}
                 </small>
               </button>
             )
@@ -1690,17 +2728,22 @@ function Importer({ s, done }) {
     [loading, wait] = useState(false),
     [error, fail] = useState('')
   const serial = useRef(0)
-  async function open(p, inspect = false, attachProjector) {
+  async function open(p, inspect = false, attachProjector, projectorName) {
     const id = ++serial.current
     wait(true)
     fail('')
     info(null)
     set(p)
-    const r = await call(inspect ? 'inspect' : 'browse', { path: p, attachProjector, models: true })
+    const r = await call(inspect ? 'inspect' : 'browse', {
+      path: p,
+      attachProjector,
+      projectorName,
+      models: true,
+    })
     if (serial.current !== id) return
     wait(false)
     if (!r.ok) fail(r.error)
-    else if (inspect) info(r)
+    else if (inspect) info({ ...r, projectorName })
     else show(r)
   }
   useEffect(() => {
@@ -1713,6 +2756,9 @@ function Importer({ s, done }) {
       <section>
         <div className="flex">
           <h2 className="grow">添加本地模型</h2>
+          <Btn kind="link" onClick={() => s.go('scan')}>
+            扫描目录
+          </Btn>
           <Btn icon="close" title="取消添加" onClick={() => done()} />
         </div>
         <form
@@ -1755,12 +2801,17 @@ function Importer({ s, done }) {
                 <p>
                   自动上下文 {k(plan.contextSize)}　模型预计占用 {sizes(plan.estimatedVramBytes)}
                 </p>
+                <ProjectorPicker
+                  plan={plan}
+                  value={preview.projectorName}
+                  select={(name) => open(path, true, name ? true : undefined, name)}
+                />
                 {plan.mmprojAvailable && (
                   <Toggle
                     text="视觉输入"
                     hint={file(plan.mmprojAvailable)}
                     checked={!!plan.mmproj}
-                    onChange={(x) => open(path, true, x)}
+                    onChange={(x) => open(path, true, x, preview.projectorName)}
                   />
                 )}
                 {[...plan.warnings, ...preview.companions.problems].map((x, i) => (
@@ -1779,7 +2830,7 @@ function Importer({ s, done }) {
                   if (preview.alreadyAdded) return done(preview.alreadyAdded)
                   const r = await s.act(
                     'add',
-                    { path, attachProjector: !!plan?.mmproj },
+                    { path, attachProjector: !!plan?.mmproj, projectorName: preview.projectorName },
                     '已加入模型库',
                   )
                   if (r?.ok) done(r.id)
@@ -1812,7 +2863,20 @@ function Importer({ s, done }) {
                 {x.size ? sizes(x.size) : '›'}
               </Btn>
             ))}
-            {dir && !dir.entries.length && <p>此处没有模型文件或子目录</p>}
+            {dir && !dir.entries.length && <p>此处没有主模型或子目录</p>}
+            {dir?.extras?.length > 0 && (
+              <details className="validation">
+                <summary>配套文件与不可用项 · {dir.extras.length}</summary>
+                {dir.extras.map((x) => (
+                  <div key={x.path} className="job">
+                    {x.name}
+                    <small>
+                      {x.reason} · {sizes(x.size)}
+                    </small>
+                  </div>
+                ))}
+              </details>
+            )}
           </>
         )}
       </section>
@@ -1915,7 +2979,122 @@ function DownloadFolder({ s, close }) {
   )
 }
 const initialSearch = { query: '', sort: 'downloads' }
+function Deploy({ s, repo, item, picking }) {
+  const [selected, select] = useState('')
+  const d = s.data
+  const options =
+    d.coreInfo?.items.filter(
+      (c) => item.engines.includes(c.id) && !c.runtimeIssue && (c.ready || c.usingOriginal),
+    ) || []
+  const core = options.find((c) => c.id === selected) || options[0]
+  const path = d.downloadDir + '/' + repo.repo + '/'
+  const queued = item.parts.some((p) =>
+    d.jobs.some(
+      (j) =>
+        j.alias === repo.repo + '/' + p.file &&
+        ['queued', 'running', 'registering', 'waiting', 'verifying', 'verifyFailed'].includes(
+          j.state,
+        ),
+    ),
+  )
+  async function start(verify) {
+    const files = item.parts.map((p) => p.file + ' · ' + sizes(p.bytes)).join('\n')
+    if (
+      !confirm(
+        (verify
+          ? '下载并添加，验证通过后将默认引擎设为 ' + core.name
+          : item.deploy
+            ? '下载并添加'
+            : '下载文件') +
+          '？\n' +
+          files +
+          '\n合计 ' +
+          sizes(item.bytes) +
+          '\n保存到 ' +
+          path +
+          '\n' +
+          (verify
+            ? '空闲时临时启动并测试 2K 短对话，完成后停止。不会停止其他模型。'
+            : '不会启动模型或安装引擎。') +
+          '\n' +
+          item.reason +
+          '。实际兼容性以文件检查和试跑为准。',
+      )
+    )
+      return
+    if (verify)
+      await s.act(
+        'deploy',
+        {
+          repo: repo.repo,
+          parts: item.parts,
+          engine: core.id,
+          dir: d.downloadDir,
+          deviceId: repo.deviceId,
+        },
+        '已加入部署队列',
+      )
+    else
+      for (const f of item.parts)
+        await s.act(
+          'downloadFile',
+          { repo: repo.repo, ...f, downloadOnly: !item.deploy },
+          '已加入下载队列',
+        )
+  }
+  const disabled = picking || !d.downloadDir || !!s.busy || queued
+  return (
+    <div className="job">
+      <b>
+        {item.recommended ? '推荐 · ' : ''}
+        {item.quant} · {sizes(item.bytes)} · {item.kind}
+      </b>
+      <small>
+        {item.file}
+        {item.parts.length > 1 ? ' 等 ' + item.parts.length + ' 片' : ''} · {item.reason}
+      </small>
+      <div className="flex" style={{ flexWrap: 'wrap' }}>
+        {item.deploy && core && (
+          <>
+            <select
+              style={{ maxWidth: 205 }}
+              aria-label="部署引擎"
+              value={core.id}
+              onChange={(e) => select(e.target.value)}
+            >
+              {options.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} · {c.usingOriginal ? '本机版' : c.current}
+                </option>
+              ))}
+            </select>
+            <Btn
+              kind="primary"
+              disabled={disabled || d.hardware?.id !== repo.deviceId}
+              onClick={() => start(true)}
+            >
+              下载、添加并验证
+            </Btn>
+          </>
+        )}
+        {item.deploy && !core && (
+          <Btn kind="link" onClick={() => s.go('engines')}>
+            安装推理引擎
+          </Btn>
+        )}
+        <Btn disabled={disabled} onClick={() => start(false)}>
+          {item.deploy ? '下载并添加' : '下载文件'}
+        </Btn>
+      </div>
+      {item.deploy && (
+        <small>{core ? '验证会临时启动，结束后停止。' : ''}下载并添加后需手动启动。</small>
+      )}
+    </div>
+  )
+}
 function Market({ s }) {
+  const [fit, setFit] = useState(false)
+  const [purpose, setPurpose] = useState('')
   const [picking, pick] = useState(false)
   const [query, setQuery] = useState(''),
     [search, setSearch] = useState(initialSearch),
@@ -1948,11 +3127,12 @@ function Market({ s }) {
     })
     return () => controller.abort()
   }, [search])
-  function submit(sort = search.sort, text = query) {
-    setSearch({ query: text.trim(), sort })
+  function submit(sort = search.sort, text = query, category = purpose) {
+    setSearch({ query: text.trim(), sort, purpose: category })
   }
-  const download = ({ file, bytes, sha256 }) =>
-    s.act('downloadFile', { repo: repo.repo, file, bytes, sha256 }, '下载已开始')
+  const visible = repo?.variants?.filter(
+    (f) => f.file.toLowerCase().includes(filter.toLowerCase()) && (!fit || f.fits),
+  )
   return (
     <div className="panel">
       <section className="download-location">
@@ -1972,6 +3152,7 @@ function Market({ s }) {
         </div>
         {picking && <DownloadFolder s={s} close={() => pick(false)} />}
       </section>
+      {s.data.persistenceError && <p role="alert">{s.data.persistenceError}</p>}
       {s.data.jobs.length > 0 && (
         <section>
           <h3>下载任务</h3>
@@ -1985,14 +3166,30 @@ function Market({ s }) {
                       done: '已完成',
                       running: '下载中',
                       registering: '正在登记',
+                      verifying: '短对话验证中',
+                      waiting: '等待空闲',
+                      verifyFailed: '已下载，验证或启用未完成',
+                      queued: '排队中',
+                      paused: '已暂停',
                       error: '失败',
                       cancelled: '已取消',
                     }[j.state]
                   }{' '}
-                  · {sizes(j.received)} / {sizes(j.total)} · {j.source}
+                  {j.verified ? ' · 已验证并设为默认' : ''} · {sizes(j.received)} / {sizes(j.total)}{' '}
+                  · {j.source}
                 </small>
-                {j.state === 'running' && (
-                  <Btn onClick={() => s.act('downloadCancel', { alias: j.alias })}>取消</Btn>
+                {j.state === 'verifyFailed' && (
+                  <Btn onClick={() => s.act('retryVerification', { alias: j.alias })}>重新验证</Btn>
+                )}
+                {['queued', 'running', 'waiting'].includes(j.state) && (
+                  <Btn
+                    onClick={async () => {
+                      await call('downloadCancel', { alias: j.alias })
+                      await s.refresh()
+                    }}
+                  >
+                    取消
+                  </Btn>
                 )}
                 {['cancelled', 'error'].includes(j.state) && (
                   <Btn onClick={() => s.act('downloadResume', { alias: j.alias })}>继续</Btn>
@@ -2022,37 +3219,50 @@ function Market({ s }) {
               value={filter}
               onChange={(e) => find(e.target.value)}
             />
-            {repo.files
-              .filter((f) => f.file.toLowerCase().includes(filter.toLowerCase()))
-              .map((f) => (
-                <div className="flex job" key={f.file}>
-                  <div className="grow">
-                    {f.file}
-                    <small>{sizes(f.bytes)}</small>
-                  </div>
-                  <Btn
-                    icon="down"
-                    disabled={
-                      picking ||
-                      !s.data.downloadDir ||
-                      !!s.busy ||
-                      s.data.jobs.some(
-                        (j) =>
-                          j.alias === repo.repo + '/' + f.file &&
-                          ['running', 'done'].includes(j.state),
-                      )
-                    }
-                    onClick={() => download(f)}
-                  >
-                    下载
-                  </Btn>
-                </div>
-              ))}
+            <label className="flex">
+              <input
+                type="checkbox"
+                style={{ width: 'auto' }}
+                checked={fit}
+                onChange={(e) => setFit(e.target.checked)}
+              />
+              仅看适合本机的量化
+            </label>
+            <small>
+              按文件名和查询时的单设备预算初筛，优先 Q4 / Q5。预留约 20%
+              给上下文和缓冲区。视觉投影器需单独下载。
+            </small>
+            {repo.deviceId !== s.data.hardware?.id && <small>设备已变更，请重新打开仓库。</small>}
+            {visible?.map((item) => (
+              <Deploy key={item.file} s={s} repo={repo} item={item} picking={picking} />
+            ))}
+            {repo.files.length > 0 && !visible?.length && <small>没有符合筛选条件的文件</small>}
             {!repo.files.length && <p>此仓库没有可下载的 GGUF 文件</p>}
           </>
         ) : (
           <>
             <h3>Hugging Face · GGUF</h3>
+            <select
+              aria-label="用途分类"
+              value={purpose}
+              onChange={(e) => {
+                const v = e.target.value
+                setPurpose(v)
+                submit(search.sort, query, v)
+              }}
+            >
+              {[
+                ['', '全部用途'],
+                ['Instruct', '通用对话'],
+                ['Coder', '编程'],
+                ['Thinking', '推理'],
+                ['VL', '视觉'],
+              ].map(([v, n]) => (
+                <option key={v} value={v}>
+                  {n}
+                </option>
+              ))}
+            </select>
             <form
               className="flex search"
               onSubmit={(e) => {
@@ -2109,13 +3319,48 @@ function Market({ s }) {
     </div>
   )
 }
-function LocalModelsPanel() {
+function LocalModelsPanel({ openChat }) {
   const service = useService(),
+    [opening, setOpening] = useState(false),
     [forms, setForms] = useState({}),
-    [tab, go] = useState('library'),
+    [tab, setTab] = useState('library'),
+    [intent, setIntent] = useState(null),
     [active, choose] = useState(null)
+  function go(tab) {
+    if (!service.notice?.warn && !service.notice?.key) service.say(null)
+    setIntent(null)
+    setTab(tab)
+  }
   const s = {
     ...service,
+    opening,
+    async chat(id, pid) {
+      if (opening || service.busy) return
+      setOpening(true)
+      service.say(null)
+      try {
+        await openChat(id, pid)
+      } catch (e) {
+        service.say({ msg: '未打开本地对话。' + e.message, warn: true })
+        await service.refresh()
+      } finally {
+        setOpening(false)
+      }
+    },
+    intent,
+    async useEngine(id, engine) {
+      const d = service.data
+      if (!d.coreSession && !d.running.length) {
+        if (d.modelEngines[id].selected !== engine) {
+          const result = await service.act('setEngine', { id, engine })
+          if (!result?.ok) return
+          s.updateForm(id, {}, false)
+        }
+        setIntent(null)
+      } else setIntent({ id, engine })
+      choose(id)
+      setTab('library')
+    },
     go,
     forms,
     updateForm(id, draft, custom) {
@@ -2148,25 +3393,31 @@ function LocalModelsPanel() {
           !s.fail && <p>正在读取模型…</p>
         ) : (
           <>
-            {tab !== 'engines' && <Memory hw={s.data.hardware} />}
+            <Memory s={s} />
+            {s.data.transfers &&
+              (tab === 'market' ||
+                tab === 'engines' ||
+                s.data.transfers.paused ||
+                s.data.transfers.tasks.length > 0) && <Queue s={s} />}
             {(tab !== 'library' ||
               !s.data.models.some((x) => x.id === s.data.coreSession?.id) ||
               (active && active !== s.data.coreSession?.id)) && <CoreSession s={s} />}
-            {tab !== 'engines' && s.data.coreInfo?.task && (
-              <div className="perf">
-                <div className="flex">
-                  <span className="grow">
-                    {s.data.coreInfo.task.stage}{' '}
-                    {s.data.coreInfo.task.done ? sizes(s.data.coreInfo.task.done) : ''}
-                  </span>
-                  <Btn onClick={() => call('cancelCore')}>取消</Btn>
+            {(tab !== 'engines' || s.data.coreInfo?.task?.id === 'compare') &&
+              s.data.coreInfo?.task && (
+                <div className="perf">
+                  <div className="flex">
+                    <span className="grow">
+                      {s.data.coreInfo.task.stage}{' '}
+                      {s.data.coreInfo.task.done ? sizes(s.data.coreInfo.task.done) : ''}
+                    </span>
+                    <Btn onClick={() => call('cancelCore')}>取消</Btn>
+                  </div>
+                  <progress
+                    max={s.data.coreInfo.task.total || 1}
+                    value={s.data.coreInfo.task.total ? s.data.coreInfo.task.done : undefined}
+                  />
                 </div>
-                <progress
-                  max={s.data.coreInfo.task.total || 1}
-                  value={s.data.coreInfo.task.total ? s.data.coreInfo.task.done : undefined}
-                />
-              </div>
-            )}
+              )}
             {!s.data.serverExe &&
               !s.data.models.length &&
               tab === 'library' &&
@@ -2181,9 +3432,34 @@ function LocalModelsPanel() {
             {tab === 'engines' ? (
               <Connections s={s} />
             ) : tab === 'library' ? (
-              <Library s={s} active={active} choose={choose} add={() => go('add')} />
+              <Library
+                s={s}
+                active={active}
+                choose={(id) => {
+                  setIntent(null)
+                  choose(id)
+                }}
+                add={() => go('add')}
+              />
             ) : tab === 'market' ? (
               <Market s={s} />
+            ) : tab === 'scan' ? (
+              <div className="panel">
+                <section>
+                  <div className="flex">
+                    <h2 className="grow">从目录添加</h2>
+                    <Btn onClick={() => go('add')}>选择文件</Btn>
+                    <Btn icon="close" aria-label="返回模型库" onClick={() => go('library')} />
+                  </div>
+                  <Storage
+                    s={s}
+                    done={(id) => {
+                      choose(id)
+                      go('library')
+                    }}
+                  />
+                </section>
+              </div>
             ) : (
               <Importer
                 s={s}
@@ -2202,6 +3478,7 @@ function LocalModelsPanel() {
 const plugin = {
   inject: ['slots'],
   apply(ctx) {
+    const openChat = localChat.createChatNavigation(ctx, call)
     ctx.slots.inject('sidebar.panellist', () =>
       ctx.slots.register(
         {
@@ -2221,7 +3498,7 @@ const plugin = {
           name: 'main',
           key: PANEL_ID,
         },
-        LocalModelsPanel,
+        () => <LocalModelsPanel openChat={openChat} />,
       ),
     )
   },

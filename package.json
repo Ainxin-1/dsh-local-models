@@ -1,6 +1,6 @@
 {
   "name": "@ainxin/dsh-local-models",
-  "version": "0.8.2",
+  "version": "1.0.1",
   "icon": "./icon.svg",
   "scripts": {
     "build": "node tools/build.mjs",

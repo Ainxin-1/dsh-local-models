@@ -9,6 +9,8 @@ import { createRuntime, slowPrefill } from '../host/runtime.js'
 import { openStore } from '../host/store.js'
 import { findFreePort } from '../host/system.js'
 
+const chatResponse =
+  "if(req.url==='/v1/chat/completions'){res.end('data: '+JSON.stringify({choices:[{delta:{content:\'OK\'},finish_reason:\'stop\'}]})+'\\n\\n');return}"
 async function rig(t, script, sampleMemory) {
   const dir = mkdtempSync(join(tmpdir(), 'lm-runtime-'))
   const store = openStore(dir)
@@ -69,14 +71,17 @@ test('health gates readiness, stop waits for exit, port can be reused', async (t
   const { runtime, state, model, exits } = await rig(
     t,
     `
+ if(process.env.CUDA_VISIBLE_DEVICES!=='GPU-aaa') process.exit(19)
  const http=require('node:http')
  let ready=false
  setTimeout(()=>{ready=true},450)
- http.createServer((req,res)=>{res.writeHead(ready?200:503);res.end()}).listen(+process.argv[1],'127.0.0.1')
+ http.createServer((req,res)=>{${chatResponse};res.writeHead(ready?200:503);res.end()}).listen(+process.argv[1],'127.0.0.1')
  `,
   )
+  model.launch.target = { id: 'GPU-aaa', uuid: 'GPU-aaa', device: 'CUDA0' }
+  await assert.rejects(runtime.launch(state, model, { id: 'GPU-bbb' }), /设备已变化/)
   for (let i = 0; i < 2; i++) {
-    const result = await runtime.launch(state, model, {})
+    const result = await runtime.launch(state, model, { id: 'GPU-aaa' })
     assert.equal(result.phase, 'ready')
     assert.ok(result.readyAt - result.since >= 450)
     await runtime.stop(state, model.id)
@@ -103,7 +108,7 @@ test('only auto retries a fresh allocation error and persists the ready size', a
       console.error('CUDA error: out of memory')
       process.exit(1)
     }
-    require('node:http').createServer((req,res)=>res.end()).listen(+process.argv[1],'127.0.0.1')
+    require('node:http').createServer((req,res)=>{${chatResponse};res.end()}).listen(+process.argv[1],'127.0.0.1')
   `,
   )
   autoModel(model)
@@ -142,7 +147,9 @@ test('shared memory pressure backs off auto only and a ready endpoint never prom
   const samples = [spill, { dedicatedMiB: 7810, sharedMiB: 96 }, spill, null]
   const { runtime, state, model } = await rig(
     t,
-    "require('node:http').createServer((req,res)=>res.end(JSON.stringify({timings:{prompt_per_second:5,prompt_n:512}}))).listen(+process.argv[1],'127.0.0.1')",
+    "require('node:http').createServer((req,res)=>{" +
+      chatResponse +
+      ";res.end(JSON.stringify({timings:{prompt_per_second:5,prompt_n:512}}))}).listen(+process.argv[1],'127.0.0.1')",
     async () => samples.shift(),
   )
   autoModel(model)
@@ -170,5 +177,17 @@ test('an old OOM line cannot trigger retries for a different startup error', asy
   writeFileSync(join(dir, 'server-' + model.id + '.log'), 'failed to allocate memory\n')
   await assert.rejects(runtime.launch(state, model, {}), /已退出/)
   assert.equal(model.launch.contextSize, 4096)
+  assert.equal(model.contextTrials, undefined)
+})
+
+test('a healthy process with HTTP 500 chat must never become ready', async (t) => {
+  const { runtime, state, model, store } = await rig(
+    t,
+    "require('node:http').createServer((req,res)=>{res.writeHead(req.url==='/health'?200:500);res.end('{}')}).listen(+process.argv[1],'127.0.0.1')",
+  )
+  autoModel(model)
+  await assert.rejects(runtime.launch(state, model, {}), /启动对话检查失败.*500/)
+  assert.equal(runtime.live, null)
+  assert.equal(store.load().models[0].runtime, undefined)
   assert.equal(model.contextTrials, undefined)
 })

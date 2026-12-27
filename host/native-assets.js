@@ -1,5 +1,24 @@
 // Verified release metadata for first installs when GitHub's API is unavailable.
 export const pinned = {
+  betelgeuse: {
+    tag_name: 'v0.10.0',
+    assets: [
+      {
+        name: 'betelgeuse-0.10.0-windows-x86_64-cuda12.zip',
+        browser_download_url:
+          'https://github.com/Betelgeuse-AI/Betelgeuse/releases/download/v0.10.0/betelgeuse-0.10.0-windows-x86_64-cuda12.zip',
+        size: 517889294,
+        digest: 'sha256:670a01559ecb82303341969655f90af24f0b095cbfab3922e205df70b1bdc553',
+      },
+      {
+        name: 'betelgeuse-0.10.0-windows-x86_64-cuda13.zip',
+        browser_download_url:
+          'https://github.com/Betelgeuse-AI/Betelgeuse/releases/download/v0.10.0/betelgeuse-0.10.0-windows-x86_64-cuda13.zip',
+        size: 491695067,
+        digest: 'sha256:73e229cd4c0fe68d58cd44fc83b61b4e65a313f99d05c76b06a4b527709db11e',
+      },
+    ],
+  },
   llama: {
     tag_name: 'prism-b12368-cefef7c',
     assets: [
