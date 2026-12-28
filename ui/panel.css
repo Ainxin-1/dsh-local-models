@@ -817,6 +817,13 @@
   .lm .core-hint {
     display: none;
   }
+  .lm .core-hint.core-variant {
+    display: block;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding-left: 17px;
+    font-size: 12px;
+  }
   .lm .core-line {
     grid-template-columns: minmax(0, 1fr) 104px;
     gap: 6px;

@@ -185,7 +185,7 @@ const common = [
 ]
 const packages = {
   ninfer: ['torch==2.8.0', 'numpy==2.2.6', 'safetensors==0.6.2', 'packaging==25.0'],
-  basalt: [...common, 'pillow==12.3.0', 'pypdf==7.0.1'],
+  basalt: [...common, 'pillow==13.0.0', 'pypdf==7.0.1'],
   poly: [...common, 'pillow==13.0.0', 'requests==2.34.2', 'truststore==0.10.5'],
 }
 async function python(id, paths, stage, fetchFile, cfg, job) {

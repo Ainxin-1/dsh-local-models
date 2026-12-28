@@ -7,6 +7,7 @@ import { atomicWrite } from './store.js'
 import { detectHardware } from './system.js'
 import { catalog, ids, release } from './core-releases.js'
 import { install, layout, cudaDir } from './core-install.js'
+import { basaltBuild, basaltMatches, basaltTargets } from './basalt.js'
 
 import { binaryServer, nativeId, nativePath, backend } from './native.js'
 import { createEngines } from './engines.js'
@@ -40,7 +41,12 @@ export function unsupported(id, gpu) {
     }
   }
   if (!gpu.sm || !gpu.driver) return '显卡驱动或计算能力未知'
-  if (id === 'basalt' && gpu.sm !== 89) return '仅支持 Ada 显卡（SM 8.9）'
+  if (id === 'basalt') {
+    if (!basaltBuild(gpu))
+      return '当前显卡为 SM ' + (gpu.sm / 10).toFixed(1) + '，Basalt 需要 ' + basaltTargets
+    if (gpu.driver < 580.65) return 'Basalt 需要 NVIDIA 580.65 或更高版本驱动'
+    return
+  }
   if (id === 'strata' && (gpu.sm < 60 || gpu.driver < 576.02))
     return '需要 SM 6.0 及以上显卡和 NVIDIA 576.02 以上驱动'
   if (id !== 'strata' && (gpu.driver < 580.65 || gpu.sm < 75))
@@ -58,6 +64,8 @@ export function runtimeIssue(id, hw, entry) {
   const gpu = gpuProfile(hw)
   const issue = unsupported(id, gpu)
   if (issue) return issue
+  if (id === 'basalt' && entry && !basaltMatches(entry, gpu))
+    return '已装 Basalt 版本与所选显卡不匹配，请安装 ' + basaltBuild(gpu).label + ' 版本'
   if (/CUDA\s*13/i.test(entry?.version) && (gpu.driver < 580.65 || gpu.sm < 75))
     return '已装 CUDA 13 版本与所选设备不兼容，请检查更新'
 }
@@ -95,6 +103,19 @@ export function fitsCore(id, m) {
   }
   return false
 }
+
+// Keep one public core ID while resolving both versions against the same GPU.
+function versions(state, id, profile) {
+  if (id !== 'basalt') return state[id] || {}
+  const build = basaltBuild(profile)
+  if (!build) return {}
+  const { current, previous } = state[build.slot] || {}
+  return {
+    current: basaltMatches(current, profile) ? current : undefined,
+    previous: basaltMatches(previous, profile) ? previous : undefined,
+  }
+}
+
 export function coreManager(
   cfg,
   storeDir,
@@ -134,17 +155,20 @@ export function coreManager(
     task = null
   function check(force = false) {
     if (checking) return checking
-    if (!force && Date.now() - at < 900000) return
     checking = (async () => {
-      gpu = await detectGPU()
+      const detected = await detectGPU()
+      if (!force && Date.now() - at < 900000 && JSON.stringify(detected) === JSON.stringify(gpu))
+        return
+      gpu = detected
       const installed = local()
       await Promise.all(
         ids.map(async (id) => {
           delete known[id]
           delete errors[id]
           try {
-            if (lookup === release && unsupported(id, gpu)) return
-            known[id] = await lookup(id, gpu, controller.signal, undefined, installed[id]?.current)
+            if ((lookup === release || id === 'basalt') && unsupported(id, gpu)) return
+            const { current } = versions(installed, id, gpu)
+            known[id] = await lookup(id, gpu, controller.signal, undefined, current)
           } catch (e) {
             if (
               (id === 'ninfer' || binaryServer(id)) &&
@@ -187,10 +211,20 @@ export function coreManager(
       ...(id === 'ninfer' ? tokenizer.map((a) => join(entry.dir, 'qwen', a.name)) : []),
     ].every((x) => existsSync(x))
   }
-  function active(id) {
+  function active(id, hw) {
     if (!ids.includes(id)) throw Error('未知引擎')
-    const v = local()[id]?.current
-    if (!usable(id, v)) throw Error('引擎未安装或文件不完整，请先安装或修复')
+    const profile = hw ? gpuProfile(hw) : gpu
+    if (id === 'basalt') {
+      if (!profile) throw Error('请先选择 Basalt 使用的显卡')
+      const issue = unsupported(id, profile)
+      if (issue) throw Error(issue)
+    }
+    const { current: v } = versions(local(), id, profile)
+    if (!usable(id, v)) {
+      if (id === 'basalt')
+        throw Error('请先安装或修复 Basalt（' + basaltBuild(profile).label + '）')
+      throw Error('引擎未安装或文件不完整，请先安装或修复')
+    }
     return v
   }
   function snapshot(models = [], hw) {
@@ -214,13 +248,15 @@ export function coreManager(
         done: task.done,
       },
       items: ids.map((id) => {
-        const { current, previous, external } = state[id] || {}
+        const { current, previous, external } = versions(state, id, profile)
+        const build = id === 'basalt' && basaltBuild(profile)
         const original = nativeId(id) ? engines.external(id) : null
         const r = valid && known[id],
           ok = usable(id, current)
         return {
           id,
           ...catalog[id],
+          ...(build && { repo: build.repo, variant: build.label, sm: profile.sm }),
           native: nativeId(id),
           installRoot: id === 'magnitude' ? magnitudePaths().root : undefined,
           original,
@@ -230,6 +266,7 @@ export function coreManager(
           dir: current?.dir,
           ready: ok,
           previous: usable(id, previous) ? previous.version : null,
+          previousKey: previous?.key,
           latest: r?.version,
           key: r?.key,
           size: r?.size,
@@ -275,28 +312,34 @@ export function coreManager(
   async function apply(id, key, back = false) {
     if (!ids.includes(id)) throw Error('未知引擎')
     if (task || checking) throw Error('引擎管理器忙，请稍候')
+    let profile = gpu
+    if (!back || id === 'basalt') {
+      profile = await detectGPU()
+      if (task || checking) throw Error('引擎管理器忙，请稍候')
+      if ((!back || gpu) && JSON.stringify(profile) !== JSON.stringify(gpu))
+        throw Error('设备信息已变化，请重新检查更新')
+      const issue = unsupported(id, profile)
+      if (issue) throw Error(issue)
+    }
     const state = local()
-    const { current, previous } = state[id] || {}
+    const { current, previous } = versions(state, id, profile)
+    const slot = id === 'basalt' ? basaltBuild(profile).slot : id
     if (back) {
       if (!usable(id, previous)) throw Error('未找到可回退版本')
-      state[id] = { current: previous, previous: current }
+      if (key && previous.key !== key) throw Error('回退版本已变更，请重新确认')
+      state[slot] = { current: previous, previous: current }
       atomicWrite(statePath, JSON.stringify(state, null, 2))
       return
     }
-    const detected = await detectGPU()
-    if (task || checking) throw Error('引擎管理器忙，请稍候')
-    if (JSON.stringify(detected) !== JSON.stringify(gpu))
-      throw Error('设备信息已变化，请重新检查更新')
     const r = known[id]
     if (!r || r.key !== key) throw Error('版本信息已变更，请重新检查更新')
-    if (unsupported(id, gpu)) throw Error(unsupported(id, gpu))
     if (
       usable(id, current) &&
       (id === 'magnitude' ? current.version === r.version : current.key === key)
     )
       throw Error('当前已是最新版本')
     if (usable(id, previous) && previous.key === key) {
-      state[id] = { current: previous, previous: current }
+      state[slot] = { current: previous, previous: current }
       atomicWrite(statePath, JSON.stringify(state, null, 2))
       return
     }
@@ -305,7 +348,7 @@ export function coreManager(
     const ac = new AbortController()
     const job = (task = {
       id,
-      target: gpu.uuid ? { uuid: gpu.uuid } : undefined,
+      target: profile.uuid ? { uuid: profile.uuid } : undefined,
       ac,
       signal: AbortSignal.any([controller.signal, ac.signal]),
       step(stage, total = 0) {
@@ -330,10 +373,11 @@ export function coreManager(
       }
       job.signal.throwIfAborted()
       const next = { ...info, dir, key, version: r.version }
+      if (id === 'basalt') next.basaltSm = profile.sm
       if (!usable(id, next)) throw Error('引擎安装不完整')
       if (JSON.stringify(state) !== JSON.stringify(local()))
         throw Error('安装期间版本记录已变化，请重试')
-      state[id] = { current: next, previous: usable(id, current) ? current : previous }
+      state[slot] = { current: next, previous: usable(id, current) ? current : previous }
       atomicWrite(statePath, JSON.stringify(state, null, 2))
       committed = true
     } catch (e) {

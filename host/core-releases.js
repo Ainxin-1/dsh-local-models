@@ -7,6 +7,7 @@ import { receive, withSources } from './core-sources.js'
 export { receive }
 
 import { binaryServer, nativeFiles } from './native.js'
+import { basaltBuild, basaltTargets } from './basalt.js'
 import { chooseArchive, converter, tokenizer } from './ninfer-assets.js'
 export const catalog = {
   llama: {
@@ -30,9 +31,8 @@ export const catalog = {
     models: 'Qwen3.6 35B、Ornith、Gemma 4、Inkling 2 等 GGUF',
   },
   basalt: {
-    name: 'Basalt-Ada',
-    repo: 'KurrynDev13/Basalt-Ada',
-    models: 'Ada 显卡专用 · 原生 .basalt 模型包',
+    name: 'Basalt',
+    models: '原生 .basalt 模型包 · 按所选显卡自动匹配 ' + basaltTargets,
   },
   betelgeuse: {
     name: 'Betelgeuse',
@@ -114,8 +114,7 @@ export function strataEngine(feed, gpu) {
     variant,
   }
 }
-async function selectRelease(id, gpu, signal, read) {
-  const { repo } = catalog[id]
+async function selectRelease(id, gpu, signal, read, repo) {
   const api = 'https://api.github.com/repos/' + repo
   const r = await read(api + '/releases/latest', signal)
   const tag = r.tag_name
@@ -163,7 +162,13 @@ async function selectRelease(id, gpu, signal, read) {
         source: true,
       },
     ]
-  } else files = [asset(repo, r, /^basalt-v[\w.-]+-windows-x64\.zip$/)]
+  } else if (id === 'basalt') {
+    if (!basaltBuild(gpu).tag.test(tag)) throw Error('Basalt 发布版本与所选显卡不匹配')
+    const file = asset(repo, r, /^basalt-v[\w.-]+-windows-x64\.zip$/)
+    if (file.name !== 'basalt-' + tag + '-windows-x64.zip')
+      throw Error('Basalt 安装包与发布版本不匹配')
+    files = [file]
+  } else throw Error('未知引擎')
   const key = createHash('sha256')
     .update(JSON.stringify([tag, files, tree]))
     .digest('hex')
@@ -172,6 +177,10 @@ async function selectRelease(id, gpu, signal, read) {
 // The release key covers the tag, canonical URLs, file sizes, hashes and the
 // selected PolyStrata Git blobs. A mirror alone must never choose executable bytes.
 const verified = new Set([
+  // Basalt v0.11.0-ampere.4, v0.11.0-ada.4 and v0.11.0 (Blackwell)
+  'e03b4982944ec1d4a4d1bd3d039c2d3ec879322e94fe97150e0c6b9e03635a81',
+  '71d8822907bd90ec991068197ebb7a5350dca3be1e712f841eb163487ad69861',
+  '43c939fc05d603706e2233565824d38f1470f60da1a6032fd0d9a110c91fa322',
   // Betelgeuse v0.10.0, CUDA 12 and 13
   'c2829486de1a74b4be646476675b3c046d9ea1de7aca522e7be7b5d75047de22',
   '77d7036217dbfca755a0ebb45b86e2974858555989e974bca9dc902fa7bae3f2',
@@ -249,11 +258,17 @@ export async function release(id, gpu, signal, read, installed) {
     }
   }
   if (!ids.includes(id)) throw Error('未知引擎')
-  if (read) return selectRelease(id, gpu, signal, read)
-  const api = 'https://api.github.com/repos/' + catalog[id].repo + '/releases/latest'
+  const repo = id === 'basalt' ? basaltBuild(gpu)?.repo : catalog[id].repo
+  if (!repo) throw Error('Basalt 需要 ' + basaltTargets)
+  if (read) return selectRelease(id, gpu, signal, read, repo)
+  const api = 'https://api.github.com/repos/' + repo + '/releases/latest'
   return withSources(api, signal, async (mirror) => {
-    const candidate = await selectRelease(id, gpu, signal, (url, s, asset) =>
-      json(url, s, asset, mirror),
+    const candidate = await selectRelease(
+      id,
+      gpu,
+      signal,
+      (url, s, asset) => json(url, s, asset, mirror),
+      repo,
     )
     // A stale mirror must not turn a downgrade into an update.
     const current = installed?.version?.split(' ')[0]

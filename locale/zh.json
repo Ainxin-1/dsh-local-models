@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "本地模型",
-    "description": "添加 GGUF 模型、选择、启动，不用改配置文件，也不用敲命令。",
+    "description": "导入本地 GGUF 或 Basalt 模型，选择推理设备和引擎，从模型卡片开始对话。",
     "detail": "docs/DETAIL.md"
   },
   "panel": {

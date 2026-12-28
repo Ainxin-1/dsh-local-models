@@ -5,11 +5,11 @@
 [![npm](https://img.shields.io/npm/v/%40ainxin%2Fdsh-local-models?color=2563eb)](https://www.npmjs.com/package/@ainxin/dsh-local-models)
 [![MIT](https://img.shields.io/github/license/Ainxin-1/dsh-local-models?color=188158)](https://github.com/Ainxin-1/dsh-local-models/blob/main/LICENSE)
 
-在 DeepSeek Harness 里下载、管理和运行本地 GGUF 模型。从模型卡片开始对话，新会话会选中该模型，普通新会话仍沿用你的默认设置。支持 llama-server、视觉输入、MTP、局域网访问和 Hugging Face 下载。
+在 DeepSeek Harness 里管理和运行本地 GGUF 和 Basalt 模型。从模型卡片开始对话，新会话会选中该模型，普通新会话仍沿用你的默认设置。支持 llama-server、视觉输入、MTP、局域网访问和 Hugging Face 下载。
 
 [安装](#安装) · [使用指南](docs/DETAIL.md) · [发布记录](https://github.com/Ainxin-1/dsh-local-models/releases) · [反馈问题或建议](https://github.com/Ainxin-1/dsh-local-models/issues/new/choose) · [参与贡献](#参与贡献)
 
-**v1.0.1**　[版本说明与验证范围](docs/RELEASE-1.0.1.md) · [接入 Magnitude](#magnitude) · [模型市场与存储](#模型市场与存储)
+**v1.1.0**　[Basalt 自动匹配 RTX 30、40、50 系列显卡](docs/RELEASE-1.1.0.md) · [接入 Magnitude](#magnitude) · [模型市场与存储](#模型市场与存储)
 
 ## 启动与管理模型
 
@@ -79,10 +79,14 @@
 | [tandem.cpp](https://github.com/ewhacc/tandem.cpp/releases) | NVIDIA CUDA 12 / 13，适配部分 MoE 模型。安装后在支持的模型中选择 tandem.cpp 并保存 |
 | [Strata](https://github.com/Niko1221/Strata/releases) | 根据驱动选择 CUDA 12 / 13，读取官方清单匹配控制程序和计算引擎。支持部分 Qwen3.6 35B A3B、Ornith 1.5 35B GGUF |
 | [PolyStrata](https://github.com/simplexai-labs/PolyStrata/releases) | CUDA 13，支持部分 Qwen3.6 35B、Ornith 35B、Gemma 4、Inkling 2 等 GGUF。服务代码按官方版本文件清单校验 |
-| [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada/releases) | NVIDIA Ada（SM 8.9）和原生 `.basalt` 模型包，从「添加模型」导入后在模型卡片启动 |
+| [Basalt](https://github.com/jesdga95/basalt) | 仅用于原生 `.basalt` 模型包。按所选显卡匹配 [RTX 30 系列 Ampere](https://github.com/dunkman/Basalt-Ampere/releases)、[RTX 40 系列 Ada](https://github.com/KurrynDev13/Basalt-Ada/releases) 或 [RTX 50 系列 Blackwell](https://github.com/jesdga95/basalt/releases) |
 | [Betelgeuse](https://github.com/Betelgeuse-AI/Betelgeuse/releases) | 实验性，Windows x64 CUDA 12 / 13，支持部分 Qwen3.5、Qwen4 GGUF 纯文本。暂不支持 Bonsai、Inkling 和图片输入 |
 | [NInfer](https://github.com/iamwavecut/ninfer-all/releases) | CUDA 13，适配 Bonsai 2 / 2.5 的 27B PTQ1_0 GGUF，需先转换为独立文本副本 |
 | [Magnitude](https://docs.magnitude.dev/models) | Windows x64 命令行版。支持部分本地 GGUF，启动时评估设备和窗口。也可接入已有服务 |
+
+**安装 Basalt** 时，先在「推理设备」中选一张 NVIDIA 显卡并点「应用」。打开「引擎」查看 Basalt 匹配到的系列，确认后安装，再通过「添加模型」导入 `.basalt` 文件。插件按[显卡计算能力](https://developer.nvidia.com/cuda/gpus)匹配，SM 8.6、8.9、12.0 分别对应上述三个版本。自动安装需要 Windows x64 和 580.65 或更高版本的 NVIDIA 驱动。无法确认匹配时会显示原因并停用下载。
+
+切换架构后，首次使用需安装对应版本。各架构分别保留已安装版本和可回退版本，切回原显卡即可复用。原有的 Basalt-Ada 安装和模型设置会继续保留，无需重新导入。
 
 选择 Betelgeuse 后直接启动本机推理服务。插件不安装监视器，也不打开网页。官方预编译版本针对 SM 8.6，已在 RTX 4060 Laptop 的 SM 8.9 上验证 Qwen3.5 9B NVFP4 短对话。每次启动时会检查实际张量类型，并为特定旧版 Qwen3.5 NVFP4 GGUF 创建临时单位倍率分片，关闭服务后清理，原始权重保持不变。Qwen4 的 BasinKV 和专家缓存需要匹配的模型与充足的硬件资源。通过短对话自检只表示服务可用，填满窗口时的性能需另行测试。
 
@@ -90,9 +94,9 @@ NInfer 自动档独立估算，优先使用不超过 32K 的窗口。更高档�
 
 已有 NInfer 文本副本时，可在「引擎对比与验证」中与 llama.cpp 比较。32K 起使用更省显存的 RK2V4 缓存，超过 32K 时关闭 MTP。
 
-安装前请看显卡和模型要求。Bonsai 的原 GGUF 仍可直接用 llama.cpp。每个模型独立记住选择。Strata、PolyStrata、Basalt-Ada、Betelgeuse 和 NInfer 的窗口单独保存，默认根据引擎及模型窗口选择。量化、显存、内存和分片情况仍可能影响启动。插件自动选择本机回环端口，通过模型标识和一条固定短对话自检后接入 Harness。启动后可以测速和停止，停止后恢复原有模型菜单。这五种引擎当前仅接入文本服务，不打开第三方网页或桌面窗口。
+安装前请看显卡和模型要求。Bonsai 的原 GGUF 仍可直接用 llama.cpp。每个模型独立记住选择。Strata、PolyStrata、Basalt、Betelgeuse 和 NInfer 的窗口单独保存，默认根据引擎及模型窗口选择。量化、显存、内存和分片情况仍可能影响启动。插件自动选择本机回环端口，通过模型标识和一条固定短对话自检后接入 Harness。启动后可以测速和停止，停止后恢复原有模型菜单。这五种引擎当前仅接入文本服务，不打开第三方网页或桌面窗口。
 
-新版本默认安装在模型下载目录下的 `.dsh-engines`，也可配置绝对路径 `engineDir`。切换目录只影响后续安装。Strata 自带 Python，PolyStrata、Basalt-Ada 和 NInfer 使用独立 Python 环境，通过 [uv](https://github.com/astral-sh/uv/releases) 和 PyPI 准备服务依赖，优先复用已有 CUDA 13 DLL。安装包显示的大小不含附加依赖和临时解压空间。安装不下载模型。
+新版本默认安装在模型下载目录下的 `.dsh-engines`，也可配置绝对路径 `engineDir`。切换目录只影响后续安装。Strata 自带 Python，PolyStrata、Basalt 和 NInfer 使用独立 Python 环境，通过 [uv](https://github.com/astral-sh/uv/releases) 和 PyPI 准备服务依赖，优先复用已有 CUDA 13 DLL。安装包显示的大小不含附加依赖和临时解压空间。安装不下载模型。
 
 ### 本机版与高级接入
 
@@ -120,7 +124,7 @@ NInfer 自动档独立估算，优先使用不超过 32K 的窗口。更高档�
 
 | 能力 | 说明 |
 |---|---|
-| 内置文件浏览器 | 任意盘符、任意目录选 `.gguf`，不依赖系统对话框 |
+| 内置文件浏览器 | 任意盘符、任意目录选 `.gguf` 或 `.basalt`，不依赖系统对话框 |
 | 读取文件头 | 读取架构、KV 层、原生上下文与 MTP 张量，按路径、大小和修改时间缓存 |
 | 预检卡片 | 添加前就告诉你会用多少显存、能开多大上下文、同目录有哪些配套文件 |
 | 推荐启动参数 | 根据硬件可用容量和模型结构选择上下文档位 |
@@ -139,10 +143,10 @@ NInfer 自动档独立估算，优先使用不超过 32K 的窗口。更高档�
 已有 `web` 配置时，可直接安装 [npm 包](https://www.npmjs.com/package/@ainxin/dsh-local-models)。其他配置请把 `web` 换成实际名称。安装后重启 Harness，再从「本地模型」里选择引擎和模型。
 
 ```sh
-dsh plugin --profile web add @ainxin/dsh-local-models@1.0.1
+dsh plugin --profile web add @ainxin/dsh-local-models@1.1.0
 ```
 
-示例指定了 v1.0.1。新版本发布后，pnpm 的[最短发布时间](https://pnpm.io/settings/dependency-resolution#minimumreleaseage)可能让无版本的安装命令选中上一版。指定新版本也可能让 pnpm 在当前配置中记录该版本的例外。如需遵守等待期，请等期满再安装。
+示例指定了 v1.1.0。新版本发布后，pnpm 的[最短发布时间](https://pnpm.io/settings/dependency-resolution#minimumreleaseage)可能让无版本的安装命令选中上一版。指定新版本也可能让 pnpm 在当前配置中记录该版本的例外。如需遵守等待期，请等期满再安装。
 
 ### 从离线包安装
 

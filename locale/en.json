@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Local models",
-    "description": "Add GGUF models, pick one, and start it — without editing a config file or typing a command.",
+    "description": "Import GGUF or Basalt models, choose an inference device and engine, and start a chat from the model card.",
     "detail": "docs/DETAIL.md"
   },
   "panel": {

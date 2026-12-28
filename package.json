@@ -1,6 +1,6 @@
 {
   "name": "@ainxin/dsh-local-models",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "icon": "./icon.svg",
   "scripts": {
     "build": "node tools/build.mjs",
@@ -10,12 +10,13 @@
     "esbuild": "0.25.12"
   },
   "type": "module",
-  "description": "Run local GGUF models inside DeepSeek Harness — add a model, preview its real parameters, start it, and it appears in the model picker.",
+  "description": "Run local GGUF and Basalt models in DeepSeek Harness. Choose a GPU, manage inference engines and start a chat from the model card.",
   "keywords": [
     "dsh",
     "deepseek-harness",
     "dsh-plugin",
     "gguf",
+    "basalt",
     "llama.cpp",
     "local-llm"
   ],

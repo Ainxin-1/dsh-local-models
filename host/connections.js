@@ -5,12 +5,13 @@ export const sources = [
   'Magnitude',
   'Strata',
   'PolyStrata',
-  'Basalt-Ada',
+  'Basalt',
   'Betelgeuse',
   'RustingStrata',
   'Atomic Engine',
   '其他本地引擎',
 ]
+export const sourceName = (source) => (source === 'Basalt-Ada' ? 'Basalt' : source)
 export async function discover(port, source, key) {
   if (!Number.isSafeInteger(port) || port < 1024 || port > 65535)
     throw Error('端口范围为 1024–65535')
@@ -39,7 +40,8 @@ export async function discover(port, source, key) {
   return [...new Set(ids)].slice(0, 250)
 }
 export async function connect(state, args) {
-  const { source, port, remoteId, contextSize } = args
+  const { port, remoteId, contextSize } = args
+  const source = sourceName(args.source)
   if (
     !sources.includes(source) ||
     !Number.isSafeInteger(contextSize) ||

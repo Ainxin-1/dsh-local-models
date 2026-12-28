@@ -97,13 +97,14 @@ test('streamed release downloads enforce length and digest, including Git blob i
   verifyBlob(bytes, createHash('sha1').update('blob 3\0abc').digest('hex'))
   assert.throws(() => verifyBlob(bytes, '0'.repeat(40)))
 })
-test('Bonsai is never offered as an MoE target, Basalt requires Ada and a native file', async () => {
+test('Bonsai is never offered as an MoE target, Basalt requires a supported GPU and native file', async () => {
   const m = { architecture: 'qwen35moe', name: 'Qwen3.6-35B-A3B.gguf', path: '/x.gguf' }
   assert(fitsCore('strata', m) && fitsCore('poly', m))
   assert(!fitsCore('poly', { ...m, name: 'Bonsai-27B.gguf' }))
   assert(!fitsCore('basalt', m))
-  assert(unsupported('basalt', { ...gpu, sm: 86 }))
-  assert(!unsupported('basalt', gpu))
+  assert(fitsCore('basalt', { path: 'x.basalt', format: 'basalt' }))
+  for (const sm of [86, 89, 120]) assert(!unsupported('basalt', { ...gpu, sm }))
+  assert(unsupported('basalt', { ...gpu, sm: 80 }))
   assert(unsupported('poly', { ...gpu, driver: 550 }))
   await assert.rejects(
     coreServer('x', () => {}).launch(

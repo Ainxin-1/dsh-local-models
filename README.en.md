@@ -5,9 +5,11 @@
 [![npm](https://img.shields.io/npm/v/%40ainxin%2Fdsh-local-models?color=2563eb)](https://www.npmjs.com/package/@ainxin/dsh-local-models)
 [![MIT](https://img.shields.io/github/license/Ainxin-1/dsh-local-models?color=188158)](https://github.com/Ainxin-1/dsh-local-models/blob/main/LICENSE)
 
-Download, manage and run local GGUF models in DeepSeek Harness. Start a chat from a model card to use that model in a new session while keeping your usual default for other chats.
+Manage and run local GGUF and Basalt models in DeepSeek Harness. Start a chat from a model card to use that model in a new session while keeping your usual default for other chats.
 
 [Install](#install) · [Start a chat](#start-a-chat) · [Releases](https://github.com/Ainxin-1/dsh-local-models/releases) · [Report a problem](https://github.com/Ainxin-1/dsh-local-models/issues/new/choose) · [Contribute](#contribute)
+
+**v1.1.0** · [Automatic Basalt builds for RTX 30, 40 and 50 series GPUs](docs/RELEASE-1.1.0.md#english)
 
 ## Install
 
@@ -18,10 +20,10 @@ Choose one installation method. The plugin includes a prebuilt UI. You supply th
 For an existing `web` profile, install the [npm package](https://www.npmjs.com/package/@ainxin/dsh-local-models) and restart Harness. Replace `web` if your profile has a different name.
 
 ```sh
-dsh plugin --profile web add @ainxin/dsh-local-models@1.0.1
+dsh plugin --profile web add @ainxin/dsh-local-models@1.1.0
 ```
 
-This example requests v1.0.1. During pnpm’s [minimum release age](https://pnpm.io/settings/dependency-resolution#minimumreleaseage) window, omitting the version may select an older release. Requesting a new version explicitly can add a version-specific exception to the profile. To keep the waiting period intact, install after it expires.
+This example requests v1.1.0. During pnpm’s [minimum release age](https://pnpm.io/settings/dependency-resolution#minimumreleaseage) window, omitting the version may select an older release. Requesting a new version explicitly can add a version-specific exception to the profile. To keep the waiting period intact, install after it expires.
 
 If you already use a linked checkout, update that directory and restart Harness. Keep your existing model files and engine settings.
 
@@ -50,6 +52,18 @@ The Chinese labels below match the controls in the plugin.
 
 The plugin manages one running model at a time. Wait for the current response to finish before switching engines. You can compare engines on the model card. A short successful test does not guarantee that the largest context window will fit.
 
+### Use a Basalt model
+
+On Windows x64, select one NVIDIA GPU under **Inference device (推理设备)** and click **Apply (应用)**. Open **Engines (引擎)** and check the series shown beside **Basalt** before confirming the download. Then import a native `.basalt` file with **Add model (添加模型)**. Automatic installation requires NVIDIA driver 580.65 or later.
+
+| GPU series | [Compute capability](https://developer.nvidia.com/cuda/gpus) | Windows x64 build |
+| --- | --- | --- |
+| RTX 30 | 8.6 | [Ampere](https://github.com/dunkman/Basalt-Ampere/releases) |
+| RTX 40 | 8.9 | [Ada](https://github.com/KurrynDev13/Basalt-Ada/releases) |
+| RTX 50 | 12.0 | [Blackwell](https://github.com/jesdga95/basalt/releases) |
+
+The plugin uses the selected GPU’s compute capability. If it cannot identify a compatible build, it explains why the download is unavailable. Each architecture has its own installed version and rollback history. You can switch back to an installed build without downloading it again. Existing Basalt-Ada installations and model settings remain usable.
+
 ## Troubleshooting
 
 | Symptom | What to check |
@@ -59,7 +73,7 @@ The plugin manages one running model at a time. Wait for the current response to
 | The model is missing from chat | Check the running state and the chat composer’s model menu. The plugin manages local entries separately from the API provider settings. |
 | The hardware estimate differs from actual use | Other processes, the context window, vision components and the engine all affect available memory. |
 
-The v1.0.1 hardware checks covered Windows x64 with one NVIDIA GPU. Other operating systems and multi-GPU configurations still need testing. The [detailed guide](docs/DETAIL.md) and [release verification notes](docs/RELEASE-1.0.1.md) are available in Chinese.
+Basalt hardware detection was verified on Windows x64 with an RTX 4060 Laptop. The multi-GPU checks used simulated devices. See the [v1.1.0 release notes](docs/RELEASE-1.1.0.md#english) and the [detailed guide in Chinese](docs/DETAIL.md).
 
 ## Contribute
 

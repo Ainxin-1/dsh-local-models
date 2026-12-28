@@ -290,7 +290,7 @@ function Memory({ s }) {
     locked ? '配置指定' : preference === 'auto' ? '自动' : '手动',
     hw.memoryKind === 'unknown' ? '内存类型未知' : kind,
     hw.backend === 'cuda' && (!hw.sm || !hw.driver) ? '驱动或计算能力未知' : null,
-    hw.sm ? 'SM ' + hw.sm / 10 : null,
+    hw.sm ? 'SM ' + (hw.sm / 10).toFixed(1) : null,
     hw.driver ? '驱动 ' + hw.driver : null,
     hw.ram?.sampledAt ? new Date(hw.ram.sampledAt).toLocaleTimeString() : null,
   ]
@@ -585,6 +585,7 @@ function EnginePicker({ s, m, pending, stage }) {
             {options.map((o) => (
               <option key={o.id} value={o.id} disabled={!o.available}>
                 {o.name}
+                {o.available && o.variant ? ' · ' + o.variant : ''}
                 {o.available ? '' : ' · ' + o.reason}
               </option>
             ))}
@@ -1152,7 +1153,7 @@ const coreHints = {
   tandem: '部分大型 MoE 模型',
   strata: 'Qwen3.6 35B、Ornith',
   poly: '多架构 GGUF',
-  basalt: 'Ada 显卡 · .basalt',
+  basalt: 'RTX 30 / 40 / 50 系列 · .basalt',
   betelgeuse: 'Qwen3.5 / Qwen4 · 实验性',
   ninfer: 'Bonsai 27B · 纯文本',
   magnitude: 'GGUF · 自动检测',
@@ -1169,6 +1170,7 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
     available = item.ready || item.usingOriginal
   const engine = caps?.[id]
   const ninfer = id === 'ninfer'
+  const variant = item.variant && item.variant + ' · SM ' + (item.sm / 10).toFixed(1)
   const label = !item.ready
     ? item.current
       ? '修复'
@@ -1209,6 +1211,7 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
         label +
           ' ' +
           item.name +
+          (variant ? '（' + variant + '）' : '') +
           ' ' +
           item.latest +
           (id === 'magnitude' && item.update
@@ -1217,6 +1220,7 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
           sizes(item.size) +
           '。' +
           extra +
+          (variant ? '\n来源 ' + item.repo : '') +
           '\n安装位置 ' +
           (item.installRoot || info.root) +
           '\n不下载模型，不启动桌面或浏览器。',
@@ -1302,15 +1306,19 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
           aria-expanded={open}
           aria-controls={summaryId}
           onClick={toggle}
-          title={issue || '查看版本和适用模型'}
+          title={issue || variant || '查看版本和适用模型'}
         >
           <span className="core-name">
             <Icon name="chevron" />
             <b>{item.name}</b>
           </span>
-          <span className="core-hint">
-            {available && !unavailable ? compatibility + ' · ' : ''}
-            {coreHints[id] || item.models}
+          <span className={item.variant ? 'core-hint core-variant' : 'core-hint'}>
+            {item.variant || (
+              <>
+                {available && !unavailable ? compatibility + ' · ' : ''}
+                {coreHints[id] || item.models}
+              </>
+            )}
           </span>
           <span
             className={
@@ -1363,6 +1371,11 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
       )}
       <div id={summaryId} className="core-detail" hidden={!open}>
         {item.usingOriginal && download}
+        {variant && (
+          <small>
+            已为 {d.hardware.name} 匹配 {variant}
+          </small>
+        )}
         {item.runtimeIssue && item.runtimeIssue !== item.blocked && (
           <small className="core-issue">{item.runtimeIssue}</small>
         )}
@@ -1381,7 +1394,10 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
             ))}
           </div>
         )}
-        <small>{item.models}</small>
+        <small>
+          {variant ? '仅支持原生 .basalt 模型包' : item.models}
+          {variant && available && !unavailable ? ' · ' + compatibility : ''}
+        </small>
         {id === 'magnitude' && (
           <details id="magnitude-detail">
             <summary>
@@ -1390,10 +1406,12 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
             <ExternalForm s={s} magnitude={true} />
           </details>
         )}
-        <small>
-          {item.repo}
-          {features ? ' · ' + features : ''}
-        </small>
+        {item.repo && (
+          <small>
+            {item.repo}
+            {features ? ' · ' + features : ''}
+          </small>
+        )}
         {item.current && <small>下载版　{item.current}</small>}
         {item.latest && label && (
           <small>
@@ -1419,11 +1437,12 @@ function CoreRow({ s, item, pending, caps, open, toggle }) {
           )}
           {item.previous && (
             <Btn
-              disabled={updating}
+              disabled={updating || (id === 'basalt' && !!item.blocked)}
               title={item.previous}
               onClick={() =>
-                confirm('切换到 ' + item.previous + '？') &&
-                s.act('rollbackCore', { core: id }, '已切换版本')
+                confirm(
+                  '切换到 ' + item.previous + (variant ? '（' + variant + '）' : '') + '？',
+                ) && s.act('rollbackCore', { core: id, key: item.previousKey }, '已切换版本')
               }
             >
               回退
@@ -1448,7 +1467,7 @@ function CoreList({ s, caps }) {
   }
   useEffect(() => {
     if (info && !info.error && !info.task) check(false)
-  }, [s.data.hardware?.id])
+  }, [s.data.hardware?.id, s.data.hardware?.sm])
   if (info?.error)
     return (
       <section className="core-list">
@@ -2751,6 +2770,7 @@ function Importer({ s, done }) {
     open(p ? p.slice(0, p.lastIndexOf(file(p))) : '')
   }, [])
   const plan = preview?.plan
+  const basalt = s.data.coreInfo?.items.find((item) => item.id === 'basalt')
   return (
     <div className="panel">
       <section>
@@ -2791,7 +2811,13 @@ function Importer({ s, done }) {
           <>
             <h3>{file(path)}</h3>
             {preview.format === 'basalt' ? (
-              <p>Basalt-Ada · {sizes(preview.info.sizeBytes)}</p>
+              <>
+                <p>
+                  Basalt{basalt?.variant && ' · ' + basalt.variant} ·{' '}
+                  {sizes(preview.info.sizeBytes)}
+                </p>
+                {basalt?.blocked && <p className="core-issue">{basalt.blocked}</p>}
+              </>
             ) : (
               <>
                 <p>

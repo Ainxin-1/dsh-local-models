@@ -19,7 +19,7 @@ export function ranked(rows) {
 
 export async function trialEntry(ctx, model, core, contextSize, budget) {
   const { planner, engines, runtime, cfg, cores } = ctx
-  if (!nativeId(core)) return cores.active(core)
+  if (!nativeId(core)) return cores.active(core, budget)
   if (
     (cfg.extraArgs || []).some((x) =>
       /^(?:--host|--port|--api-key(?:-file)?|--path|--ssl-key-file|--ssl-cert-file|--alias|--model|-m|--ctx-size|-c|--parallel|-np)(?:=|$)/.test(

@@ -76,12 +76,16 @@ export function modelEngines(model, items, hw) {
         ? null
         : item.blocked
     const available = !!(compatible && installed && !issue)
+    const missing =
+      id === 'basalt'
+        ? issue || (item.variant ? '请安装 ' + item.variant + ' 版本' : '未安装')
+        : '未安装'
     const reason = model.missing
       ? '文件缺失'
       : !compatible
         ? '模型格式或架构不适用'
         : !installed
-          ? '未安装'
+          ? missing
           : issue || (id === 'ninfer' && !item.copies?.[model.id]?.ready ? '缺少文本副本' : '')
     checks.push({
       id,
@@ -101,6 +105,7 @@ export function modelEngines(model, items, hw) {
       options.push({
         id,
         name,
+        ...(item.variant && { variant: item.variant }),
         available,
         ...config,
         reason:
@@ -111,7 +116,7 @@ export function modelEngines(model, items, hw) {
               : !compatible
                 ? '不适用'
                 : !installed
-                  ? '未安装'
+                  ? missing
                   : issue,
       })
     }

@@ -164,7 +164,9 @@ test('Basalt models use normal import and per-model settings without GGUF parsin
   })
   await service.ready
   const run = (op, args) => service.dispatch({ op, ...args })
-  assert.equal((await run('inspect', { path })).format, 'basalt')
+  const preview = await run('inspect', { path })
+  assert.equal(preview.format, 'basalt')
+  assert.equal(preview.info.architecture, 'Basalt')
   const add = await run('add', { path })
   assert(add.ok)
   const id = add.id
@@ -173,6 +175,7 @@ test('Basalt models use normal import and per-model settings without GGUF parsin
   assert.equal((await run('setCoreWindow', { id, core: 'basalt', contextSize: 4096 })).ok, true)
   assert.equal((await run('setCoreWindow', { id, core: 'basalt', contextSize: 7777 })).ok, false)
   const stored = JSON.parse(await readFile(join(dir, 'models.json')))
+  assert.equal(stored.models[0].architecture, 'Basalt')
   assert.equal(stored.models[0].preferredCore, 'basalt')
   assert.equal(stored.models[0].coreWindows.basalt, 4096)
   assert.equal((await run('start', { id })).ok, false)

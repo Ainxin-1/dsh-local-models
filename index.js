@@ -26,7 +26,7 @@ import { coreServer } from './host/core-server.js'
 import { sample } from './host/timings.js'
 import { createBench } from './host/benchmark.js'
 import { createEngines, validateSettings } from './host/engines.js'
-import { sources, connect, discover, checkConnection } from './host/connections.js'
+import { sources, sourceName, connect, discover, checkConnection } from './host/connections.js'
 import { createPlanner } from './host/planner.js'
 import { createRuntime } from './host/runtime.js'
 import { openStore } from './host/store.js'
@@ -419,6 +419,7 @@ export function createService(ctx, config = {}, { detect, spawnServer } = {}) {
   // Never present a previous device's tuning as the current launch plan when
   // re-planning failed. Its saved parameters still belong to the model.
   function displayModel(m, hw) {
+    if (m.format === 'basalt') return { ...m, architecture: 'Basalt' }
     if (!hw || !m.launch || m.runtime || (!hw.error && m.launch.target?.id === hw.id)) return m
     return {
       ...m,
@@ -437,7 +438,7 @@ export function createService(ctx, config = {}, { detect, spawnServer } = {}) {
     return {
       ok: true,
       currentId: state.currentId,
-      connections: state.connections ?? [],
+      connections: (state.connections ?? []).map((c) => ({ ...c, source: sourceName(c.source) })),
       sources,
       models: state.models.map(({ apiKey, contextTrials, nativeProfiles, validations, ...m }) => ({
         ...displayModel(m, hw),
@@ -961,7 +962,7 @@ export function createService(ctx, config = {}, { detect, spawnServer } = {}) {
           entry = await trialEntry(trials, m, core, contextSize, budget)
         } else {
           if (nativeId(core)) throw Error('请从模型页启动本机引擎')
-          entry = cores.active(core)
+          entry = cores.active(core, budget)
         }
         if (core === 'magnitude') await checkMagnitudeService()
         const issue = runtimeIssue(core, budget, entry)
@@ -1070,7 +1071,7 @@ export function createService(ctx, config = {}, { detect, spawnServer } = {}) {
         if (/\.basalt$/i.test(path)) {
           const file = await stat(path)
           if (!file.isFile() || !file.size) throw Error('请选择有效的 .basalt 模型文件')
-          const info = { architecture: 'Basalt-Ada', sizeBytes: file.size }
+          const info = { architecture: 'Basalt', sizeBytes: file.size }
           if (op === 'inspect')
             return { ok: true, format: 'basalt', info, alreadyAdded: existing?.id ?? null }
           if (existing) throw Error('模型已在列表内')
@@ -1184,7 +1185,7 @@ export function createService(ctx, config = {}, { detect, spawnServer } = {}) {
       model.format === 'basalt' &&
       !['start', 'stop', 'select', 'remove', 'setArchLabel'].includes(op)
     )
-      throw Error('Basalt 模型由 Basalt-Ada 管理')
+      throw Error('请在 Basalt 的模型卡片中调整设置')
     switch (op) {
       case 'quickTest': {
         const child = runtime.live
