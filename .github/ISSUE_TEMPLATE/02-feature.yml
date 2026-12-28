@@ -1,0 +1,24 @@
+name: 功能建议 · Feature request
+description: 说说你想完成什么，或哪一步可以更方便。 Suggest a change.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        中文或英文任选一种。描述使用场景就够了，无需写技术方案。
+        Chinese or English is fine. A use case is enough.
+  - type: textarea
+    id: use-case
+    attributes:
+      label: 你想完成什么？ / What are you trying to do?
+      description: 哪一步让你觉得不方便？ What gets in the way today?
+      placeholder: |
+        我常在两张显卡之间切换，每次都要重新调参数。
+        I often switch GPUs and have to adjust settings each time.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 你的建议 / Suggested behavior
+      description: 有具体想法或临时解决办法的话，欢迎分享。 Ideas and workarounds are welcome.

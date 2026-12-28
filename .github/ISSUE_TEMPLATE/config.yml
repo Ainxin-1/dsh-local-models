@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 私密报告漏洞 · Report a vulnerability privately
+    url: https://github.com/Ainxin-1/dsh-local-models/security/advisories/new
+    about: 请勿在公开 Issue 中披露漏洞细节。 Keep vulnerability details private.
+  - name: 使用指南 · Getting started
+    url: https://github.com/Ainxin-1/dsh-local-models#readme
+    about: 安装、启动模型和常见问题。 Installation, first chat and troubleshooting.

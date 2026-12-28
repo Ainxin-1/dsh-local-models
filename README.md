@@ -1,8 +1,13 @@
 # DeepSeek Harness 本地模型插件
 
-在 DeepSeek Harness 里管理和运行本地 GGUF 模型。支持 llama-server、视觉输入、MTP、局域网访问和 Hugging Face 下载。
+**简体中文** · [English](https://github.com/Ainxin-1/dsh-local-models/blob/main/README.en.md)
 
-[npm 包](https://www.npmjs.com/package/@ainxin/dsh-local-models) · [安装](#安装) · [使用指南](docs/DETAIL.md)
+[![npm](https://img.shields.io/npm/v/%40ainxin%2Fdsh-local-models?color=2563eb)](https://www.npmjs.com/package/@ainxin/dsh-local-models)
+[![MIT](https://img.shields.io/github/license/Ainxin-1/dsh-local-models?color=188158)](https://github.com/Ainxin-1/dsh-local-models/blob/main/LICENSE)
+
+在 DeepSeek Harness 里下载、管理和运行本地 GGUF 模型。从模型卡片开始对话，新会话会选中该模型，普通新会话仍沿用你的默认设置。支持 llama-server、视觉输入、MTP、局域网访问和 Hugging Face 下载。
+
+[安装](#安装) · [使用指南](docs/DETAIL.md) · [发布记录](https://github.com/Ainxin-1/dsh-local-models/releases) · [反馈问题或建议](https://github.com/Ainxin-1/dsh-local-models/issues/new/choose) · [参与贡献](#参与贡献)
 
 **v1.0.1**　[版本说明与验证范围](docs/RELEASE-1.0.1.md) · [接入 Magnitude](#magnitude) · [模型市场与存储](#模型市场与存储)
 
@@ -128,6 +133,18 @@ NInfer 自动档独立估算，优先使用不超过 32K 的窗口。更高档�
 ## 安装
 
 已用 `link:` 安装时，更新插件目录后彻底退出并重新打开 DSH。原有模型、端口和启动偏好会保留，无需重新下载权重。
+
+### 通过 Harness 命令行安装
+
+已有 `web` 配置时，可直接安装 [npm 包](https://www.npmjs.com/package/@ainxin/dsh-local-models)。其他配置请把 `web` 换成实际名称。安装后重启 Harness，再从「本地模型」里选择引擎和模型。
+
+```sh
+dsh plugin --profile web add @ainxin/dsh-local-models@1.0.1
+```
+
+示例指定了 v1.0.1。新版本发布后，pnpm 的[最短发布时间](https://pnpm.io/settings/dependency-resolution#minimumreleaseage)可能让无版本的安装命令选中上一版。指定新版本也可能让 pnpm 在当前配置中记录该版本的例外。如需遵守等待期，请等期满再安装。
+
+### 从离线包安装
 
 使用离线插件包时，把 `.tgz` 解压到长期保留的目录，进入其中的 `package/` 后执行 `bash install.sh --dry-run`，核对目标后执行 `bash install.sh`。已有本机版可追加 `--server-exe "本机引擎的完整路径"`。需要已创建的 Harness profile。安装脚本优先用 pnpm，只有 npm 时写入 `file:`。已有 `link:` 依赖的 profile 需使用 pnpm。插件包包含编译好的界面，不含模型、推理引擎或外部服务。首次安装依赖或下载引擎可能需要联网。
 
@@ -293,12 +310,18 @@ KV 字节/token = 有KV的层数 × KV头数 × (key维度 + value维度) × 每
 - **关闭思考要重启**。`--reasoning` 是启动参数，改不了运行中的进程
 - **不能续传任意来源**。`downloadFile` 按 HF 仓库/文件名拼镜像 URL，直链下载请走 `install.sh --model-url`
 
+## 参与贡献
+
+欢迎用中文或英文提交 [Bug 报告](https://github.com/Ainxin-1/dsh-local-models/issues/new?template=01-bug.yml)和[功能建议](https://github.com/Ainxin-1/dsh-local-models/issues/new?template=02-feature.yml)。小修复、文档和翻译可以直接提 PR，无需先开 Issue。
+
+一个 PR 聚焦一件事，写清改动原因和验证结果即可。详见[贡献指南](https://github.com/Ainxin-1/dsh-local-models/blob/main/CONTRIBUTING.md)和[社区约定](https://github.com/Ainxin-1/dsh-local-models/blob/main/CODE_OF_CONDUCT.md)。
+
 ## 开发与验证
 
-仓库已包含编译好的 `client.js`，运行时使用宿主的 React。修改 `ui/` 后需要重新构建。
+仓库已包含编译好的 `client.js`，运行时使用宿主的 React。修改 `ui/` 后请重新构建，并一并提交生成的 `client.js`。
 
 ```bash
-npm install
+npm install --no-package-lock
 npm run build
 npm test
 ```
@@ -323,6 +346,8 @@ docs/DETAIL.md             使用指南与常见问题
 
 ## 安全
 
+发现疑似漏洞，请[通过 GitHub 私密报告](https://github.com/Ainxin-1/dsh-local-models/security/advisories/new)。提交前请阅读[安全说明](https://github.com/Ainxin-1/dsh-local-models/blob/main/SECURITY.md)，公开反馈中请勿附上密钥或完整配置。
+
 - HTTP 桥只接受回环来源，要求自定义请求头 + JSON content-type，跨站请求会被 CORS 预检拦住
 - 局域网访问默认关闭；开启时自动生成 `sk-` 密钥，由 llama-server 校验 `Authorization`
 - 密钥完整值只在面板生成时显示一次，之后仅显示末四位。清单和 DSH 的本地提供商配置会保存密钥，请妥善保管。仅在可信网络中启用局域网访问。
@@ -330,4 +355,4 @@ docs/DETAIL.md             使用指南与常见问题
 
 ## 许可证
 
-MIT
+[MIT](https://github.com/Ainxin-1/dsh-local-models/blob/main/LICENSE)
